@@ -42,6 +42,41 @@ export function segundosAteDesligar(h: Horarios | null, feriados: Set<string>, a
   return null;
 }
 
+/** Segundos até o totem entrar no horário (próximas 24 h). null = já está ligado ou não liga nesse período. */
+export function segundosAteLigar(h: Horarios | null, feriados: Set<string>, agora = Date.now()) {
+  if (!h || ligada(h, feriados, agora)) return null;
+  const minuto = Math.ceil(agora / 6e4) * 6e4;
+  for (let m = 0; m <= 1440; m++) if (ligada(h, feriados, minuto + m * 6e4)) return Math.round((minuto + m * 6e4 - agora) / 1000);
+  return null;
+}
+
+/** Início do período ligado atual (volta até 24 h). null = desligado agora; sem horário ou 24 h = agora - 24 h. */
+export function ligadaDesde(h: Horarios | null, feriados: Set<string>, agora = Date.now()) {
+  if (!ligada(h, feriados, agora)) return null;
+  const minuto = Math.floor(agora / 6e4) * 6e4;
+  for (let m = 1; m <= 1440; m++) if (!ligada(h, feriados, minuto - m * 6e4)) return minuto - (m - 1) * 6e4;
+  return agora - DIA;
+}
+
+export type Timer = { hora: string; loops: string; ligar: boolean };
+/** Timers semanais para a nuvem da Tuya: um por hora e ação, com os dias juntos em `loops` (índice 0 = domingo).
+ *  Feriados ficam de fora: neles quem corrige é o ciclo do PC. */
+export function timersDoHorario(h: Horarios | null): Timer[] {
+  if (!h) return [];
+  const domingo = Date.parse('2026-11-08T00:00:00-03:00'), N = 7 * 1440;
+  const on = Array.from({ length: N }, (_, i) => ligada(h, new Set(), domingo + i * 6e4));
+  const timers = new Map<string, Timer>();
+  for (let i = 0; i < N; i++) {
+    if (on[i] === on[(i + N - 1) % N]) continue;
+    const m = i % 1440, hora = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    const t = timers.get(hora + on[i]) ?? { hora, loops: '0000000', ligar: on[i] };
+    const d = Math.floor(i / 1440);
+    t.loops = t.loops.slice(0, d) + '1' + t.loops.slice(d + 1);
+    timers.set(hora + on[i], t);
+  }
+  return [...timers.values()].sort((a, b) => a.hora.localeCompare(b.hora) || Number(a.ligar) - Number(b.ligar));
+}
+
 export type TipoFeriado = 'nacional' | 'estadual' | 'municipal';
 /** escopo: 'BR', a sigla do estado ('SP') ou o código IBGE da cidade ('3550308'). */
 export type Feriado = { data: string; nome: string; escopo: string };

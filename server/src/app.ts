@@ -6,8 +6,8 @@ import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { buscarFeriados, esquemaHorarios, ligada, segundosAteDesligar, type Horarios } from './horarios.ts';
-import { comandar, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, listarTomadas, tuyaConfigurada } from './tomadas.ts';
+import { buscarFeriados, esquemaHorarios, ligada, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
+import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
 import { copiarBanco } from './backup.ts';
 
 const FUSO = 'America/Sao_Paulo';
@@ -123,8 +123,9 @@ export async function criarApp() {
   async function enviarPedido(t: { id: number; tomada_id: string; horarios: unknown }, p: Pedido, fer: Set<string>) {
     const h = t.horarios as Horarios | null;
     try {
-      // Ligou dentro do horário: o temporizador da própria tomada desliga no fechamento, mesmo sem internet
-      await comandar(t.tomada_id, p.ligar, p.ligar && ligada(h, fer) ? segundosAteDesligar(h, fer) : null);
+      // O temporizador da própria tomada segue o horário mesmo sem internet: ligou dentro do horário, desliga no
+      // fechamento; desligou, religa na próxima abertura (pelo painel no meio do expediente, não religa sozinha)
+      await comandar(t.tomada_id, p.ligar, p.ligar ? (ligada(h, fer) ? segundosAteDesligar(h, fer) : null) : segundosAteLigar(h, fer));
       if (!p.aceito_em) await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${t.id}, ${t.tomada_id}, now(), ${p.ligar}, ${p.origem}, ${p.quem}) on conflict do nothing`;
       p.aceito_em = Date.now();
     } catch (e: any) {
@@ -154,6 +155,7 @@ export async function criarApp() {
     if (!estados) return; // Tuya fora do ar: confere no próximo ciclo
     for (const t of comPedido) {
       const e = estados.get(t.tomada_id), p = t.tomada_pedido as Pedido;
+      if (p.desde > Date.now()) continue; // reinício: a tomada religa sozinha em 15 s; antes disso não é estado errado
       if (!e?.online) {
         // Caiu: quando voltar, confere de novo; se precisar mandar outra vez, o histórico registra
         if (t.tomada_conferida || p.aceito_em) await sql`update totens set tomada_conferida = false, tomada_pedido = ${sql.json({ ...p, aceito_em: null })} where id = ${t.id}`;
@@ -186,6 +188,21 @@ export async function criarApp() {
       }
     }
   }
+  /** Timers do horário na nuvem da Tuya (valem com o PC desligado). Falhou: o painel mostra o erro; o ciclo do PC segue valendo. */
+  async function atualizarTimers(totemId: number, tomadaId: string, h: Horarios | null) {
+    try {
+      await gravarTimers(tomadaId, h);
+      await sql`update totens set timers_em = now(), timers_erro = null where id = ${totemId}`;
+    } catch (e: any) {
+      app.log.warn({ totem: totemId, motivo: e.message }, 'tomada: timers da nuvem não gravados');
+      await sql`update totens set timers_erro = ${e.message} where id = ${totemId}`;
+    }
+  }
+  /** Tomada que saiu do totem: sem os timers do sistema (senão seguiria ligando e desligando sozinha). */
+  const soltarTomada = (tomadaId: string) =>
+    gravarTimers(tomadaId, null).catch((e) => app.log.warn({ tomada: tomadaId, motivo: e.message }, 'tomada: timers antigos não apagados'));
+  const reinicios = new Set<ReturnType<typeof setTimeout>>();
+  app.addHook('onClose', async () => { for (const r of reinicios) clearTimeout(r); });
   app.decorate('seguirHorarios', seguirHorarios); // o teste chama na mão
   app.decorate('copiarHistoricoTomadas', copiarHistoricoTomadas);
   const cicloHorarios = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => seguirHorarios().catch((e) => app.log.error({ err: e }, 'tomadas: ciclo do horário falhou')), 60_000);
@@ -293,7 +310,8 @@ export async function criarApp() {
       return r.length ? { ok: true } : reply.code(404).send({ erro: 'Totem não encontrado' });
     });
     admin.delete('/totens/:id', { schema: { params: id } }, async (req) => {
-      await sql`delete from totens where id = ${(req.params as any).id}`; // o histórico da tomada fica, sem o totem
+      const [t] = await sql`delete from totens where id = ${(req.params as any).id} returning tomada_id`; // o histórico da tomada fica, sem o totem
+      if (t?.tomada_id && tuyaConfigurada()) await soltarTomada(t.tomada_id);
       return { ok: true };
     });
 
@@ -311,10 +329,12 @@ export async function criarApp() {
       },
     }, async (req, reply) => {
       const b = req.body as { horarios: Horarios | null; cidade_ibge?: number | null; cidade?: string | null; uf?: string | null };
+      // tomada_alvo = null: o próximo ciclo manda o estado de novo, com o temporizador do horário novo
       const [totem] = await sql`update totens set horarios = ${b.horarios ? sql.json(b.horarios) : null},
-        cidade_ibge = ${b.cidade_ibge ?? null}, cidade = ${b.cidade ?? null}, uf = ${b.uf ?? null}
-        where id = ${(req.params as any).id} returning id`;
+        cidade_ibge = ${b.cidade_ibge ?? null}, cidade = ${b.cidade ?? null}, uf = ${b.uf ?? null}, tomada_alvo = null
+        where id = ${(req.params as any).id} returning id, tomada_id`;
       if (!totem) return reply.code(404).send({ erro: 'Totem não encontrado' });
+      if (totem.tomada_id && tuyaConfigurada()) await atualizarTimers(totem.id, totem.tomada_id, b.horarios);
       return { ok: true };
     });
 
@@ -333,36 +353,75 @@ export async function criarApp() {
       // Uma tomada liga um totem só: dois totens mandando nela brigariam pelo horário
       if (tomadaId && (await sql`select 1 from totens where tomada_id = ${tomadaId} and id <> ${(req.params as any).id}`).length)
         return reply.code(409).send({ erro: 'Essa tomada já está ligada a outro totem.' });
+      const [antes] = await sql`select tomada_id from totens where id = ${(req.params as any).id}`;
+      if (!antes) return reply.code(404).send({ erro: 'Totem não encontrado' });
       // tomada_alvo e o pedido voltam a null: em até 1 minuto o ciclo do horário manda o estado certo para a tomada nova
-      const [totem] = await sql`update totens set tomada_id = ${tomadaId}, tomada_alvo = null, tomada_pedido = null, tomada_conferida = false where id = ${(req.params as any).id} returning id`;
-      if (!totem) return reply.code(404).send({ erro: 'Totem não encontrado' });
+      const [totem] = await sql`update totens set tomada_id = ${tomadaId}, tomada_alvo = null, tomada_pedido = null, tomada_conferida = false,
+        timers_em = null, timers_erro = null where id = ${(req.params as any).id} returning id, horarios`;
+      if (antes.tomada_id && antes.tomada_id !== tomadaId) await soltarTomada(antes.tomada_id);
+      if (tomadaId) await atualizarTimers(totem.id, tomadaId, totem.horarios as Horarios | null);
       return { ok: true };
     });
 
     admin.get('/totens/:id/tomada', { schema: { params: id } }, async (req, reply) => {
-      const [totem] = await sql`select id, tomada_id, tomada_pedido, tomada_conferida from totens where id = ${(req.params as any).id}`;
+      const [totem] = await sql`select id, tomada_id, tomada_pedido, tomada_conferida, timers_em, timers_erro from totens where id = ${(req.params as any).id}`;
       if (!totem) return reply.code(404).send({ erro: 'Totem não encontrado' });
       if (!totem.tomada_id) return { tomada_id: null };
       const eventos = await sql`select em, ligada, origem, quem from tomada_eventos where totem_id = ${totem.id} order by em desc limit 100`; // 10 páginas de 10 no painel; os mais antigos somem
       // Sem resposta da Tuya o histórico ainda aparece; o estado vem como erro
-      const estado = await estadoDa(totem.tomada_id).then((e) => ({ ...e, erro: null }), (e: Error) => ({ online: false, ligada: null, potencia_w: null, tensao_v: null, erro: e.message }));
+      const estado = await estadoDa(totem.tomada_id).then((e) => ({ ...e, erro: null }), (e: Error) => ({ online: false, ligada: null, potencia_w: null, tensao_v: null, retorno: null, erro: e.message }));
       // Pedido ainda não conferido na tomada: o painel mostra que o sistema está de olho
       const p = totem.tomada_pedido as Pedido | null;
       const aguardando = p && !totem.tomada_conferida ? { ligar: p.ligar, desde: new Date(p.desde).toISOString() } : null;
-      return { tomada_id: totem.tomada_id, ...estado, aguardando, eventos };
+      return { tomada_id: totem.tomada_id, ...estado, aguardando, timers_em: totem.timers_em, timers_erro: totem.timers_erro, eventos };
     });
 
+    const quemPediu = async (req: any): Promise<string | null> =>
+      req.adminId === 0 ? ADMIN_USER : (await sql`select nome from administradores where id = ${req.adminId}`)[0]?.nome ?? null;
     admin.post('/totens/:id/tomada', {
       schema: { params: id, body: { type: 'object', required: ['ligar'], properties: { ligar: { type: 'boolean' } } } },
     }, async (req, reply) => {
       const [totem] = await sql`select id, tomada_id, horarios, uf, cidade_ibge from totens where id = ${(req.params as any).id}`;
       if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
       const { ligar } = req.body as { ligar: boolean };
-      const adminId = (req as any).adminId;
-      const quem = adminId === 0 ? ADMIN_USER : (await sql`select nome from administradores where id = ${adminId}`)[0]?.nome ?? null;
       // Tomada sem conexão: o pedido fica guardado e o ciclo manda quando ela voltar
-      const chegou = await enviarPedido(totem as any, { ligar, origem: 'painel', quem, desde: Date.now(), aceito_em: null }, feriadosDoTotem(totem, await feriadosProximos()));
+      const chegou = await enviarPedido(totem as any, { ligar, origem: 'painel', quem: await quemPediu(req), desde: Date.now(), aceito_em: null }, feriadosDoTotem(totem, await feriadosProximos()));
       return { ok: true, aguardando: !chegou };
+    });
+
+    // Reiniciar (TV + box + Neonews): desliga com o temporizador de 15 s, então a própria tomada religa mesmo se o PC cair agora.
+    // Depois dos 15 s o sistema manda o ligar com o temporizador do fechamento.
+    admin.post('/totens/:id/reiniciar', { schema: { params: id } }, async (req, reply) => {
+      const [totem] = await sql`select id, tomada_id from totens where id = ${(req.params as any).id}`;
+      if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
+      const quem = await quemPediu(req);
+      await comandar(totem.tomada_id, false, 15); // sem conexão: o erro vai para o painel (não dá para reiniciar)
+      await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${totem.id}, ${totem.tomada_id}, now(), false, 'painel', ${quem}) on conflict do nothing`;
+      const p: Pedido = { ligar: true, origem: 'painel', quem, desde: Date.now() + 15_000, aceito_em: null };
+      await sql`update totens set tomada_pedido = ${sql.json(p)}, tomada_conferida = false where id = ${totem.id}`;
+      const r = setTimeout(async () => {
+        reinicios.delete(r);
+        try {
+          const [t] = await sql`select id, tomada_id, horarios, uf, cidade_ibge, tomada_pedido from totens where id = ${totem.id}`;
+          // Só se o pedido ainda for este (ninguém apertou Ligar/Desligar nem virou o horário nesses 15 s)
+          if (t?.tomada_id === totem.tomada_id && t.tomada_pedido?.desde === p.desde && !t.tomada_pedido.aceito_em)
+            await enviarPedido(t as any, t.tomada_pedido as Pedido, feriadosDoTotem(t, await feriadosProximos()));
+        } catch (e: any) {
+          app.log.warn({ totem: totem.id, motivo: e.message }, 'tomada: religar do reinício falhou; o ciclo tenta de novo');
+        }
+      }, 15_000);
+      reinicios.add(r);
+      return { ok: true };
+    });
+
+    // O que a tomada faz quando a energia volta (falta de luz na loja)
+    admin.put('/totens/:id/retorno', {
+      schema: { params: id, body: { type: 'object', required: ['valor'], properties: { valor: { type: 'string', enum: ['power_on', 'power_off', 'last'] } } } },
+    }, async (req, reply) => {
+      const [totem] = await sql`select tomada_id from totens where id = ${(req.params as any).id}`;
+      if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
+      await definirRetorno(totem.tomada_id, (req.body as { valor: 'power_on' | 'power_off' | 'last' }).valor);
+      return { ok: true };
     });
 
     // Próximos feriados que valem para um estado e uma cidade (o painel mostra para conferência)

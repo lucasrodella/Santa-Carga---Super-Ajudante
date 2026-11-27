@@ -263,7 +263,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   assert.deepEqual([info.online, info.ligada, info.potencia_w, info.tensao_v, info.erro], [true, false, 12.3, 127, null]);
   // Lista de totens: consumo da tomada (os totens sem tomada vêm com null)
   const lista = (await req('GET', '/api/admin/totens')).body;
-  assert.deepEqual(lista.find((x: any) => x.id === tela.id).tomada, { online: true, ligada: false, potencia_w: 12.3, tensao_v: 127 });
+  assert.deepEqual(lista.find((x: any) => x.id === tela.id).tomada, { online: true, ligada: false, potencia_w: 12.3, tensao_v: 127, retorno: null });
   assert.ok(lista.filter((x: any) => x.id !== tela.id).every((x: any) => x.tomada === null));
   // Pedida de novo logo em seguida, a lista sai com o estado já lido, sem esperar a Tuya
   ligadaAgora = true;
@@ -318,5 +318,138 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   assert.deepEqual((await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body, { tomada_id: null });
   await req('DELETE', `/api/admin/totens/${tela.id}`);
   await req('DELETE', `/api/admin/totens/${outra.id}`);
+});
+
+/** Tuya falsa com uma tomada: comandos, timers na nuvem e relay_status. */
+async function tuyaFalsa(t: any) {
+  const f = { ligada: false, potencia: 620, relay: 'power_on', comandos: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
+  const tuya = createServer((rq, res) => {
+    let corpo = '';
+    rq.on('data', (c) => (corpo += c));
+    rq.on('end', () => {
+      const ok = (result: unknown) => res.end(JSON.stringify({ success: true, result }));
+      const u = new URL(rq.url!, 'http://x');
+      if (u.pathname === '/v1.0/token') return ok({ access_token: 'tk', expire_time: 7200 });
+      if (u.pathname === '/v1.0/iot-01/associated-users/devices') return ok({ devices: [{ id: 'tomada2', name: 'Tomada totem', category: 'cz', online: true }] });
+      if (u.pathname === '/v1.0/devices')
+        return ok({ devices: [{ id: 'tomada2', online: true, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }] }] });
+      if (u.pathname === '/v1.0/devices/tomada2/commands') {
+        const c = Object.fromEntries(JSON.parse(corpo).commands.map((x: any) => [x.code, x.value]));
+        f.comandos.push(c);
+        if ('switch_1' in c) f.ligada = c.switch_1;
+        if ('relay_status' in c) f.relay = c.relay_status;
+        return ok(true);
+      }
+      if (u.pathname.startsWith('/v2.0/cloud/timer/device/tomada2')) {
+        if (f.timersFalham) return res.end(JSON.stringify({ success: false, code: 28841105, msg: 'No permissions. This project is not authorized to call this API.' }));
+        if (rq.method === 'GET') return ok(f.timers);
+        if (rq.method === 'POST') { f.timers.push({ timer_id: String(f.proximoTimer++), ...JSON.parse(corpo) }); return ok(true); }
+        if (rq.method === 'DELETE' && u.pathname.endsWith('/batch')) {
+          const ids = u.searchParams.get('timer_ids')!.split(',');
+          f.apagados.push(...ids);
+          f.timers = f.timers.filter((x) => !ids.includes(x.timer_id));
+          return ok(true);
+        }
+      }
+      if (u.pathname === '/v2.0/cloud/thing/tomada2/logs') return ok({ logs: [] });
+      res.statusCode = 404;
+      res.end('{}');
+    });
+  });
+  await new Promise<void>((r) => tuya.listen(0, '127.0.0.1', r));
+  const antes = { TUYA_ID: process.env.TUYA_ID, TUYA_SEGREDO: process.env.TUYA_SEGREDO, TUYA_URL: process.env.TUYA_URL };
+  Object.assign(process.env, { TUYA_ID: 'id-teste', TUYA_SEGREDO: 'segredo-teste', TUYA_URL: `http://127.0.0.1:${(tuya.address() as any).port}` });
+  const { default: postgres } = await import('postgres');
+  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+  await banco`delete from tomada_eventos where tomada_id = 'tomada2'`;
+  await banco`update totens set tomada_id = null where tomada_id = 'tomada2'`; // rodada interrompida
+  t.after(async () => {
+    for (const [k, v] of Object.entries(antes)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    tuya.close();
+    await banco.end();
+  });
+  return { f, banco };
+}
+
+/** "HH:MM" e dia da semana (0 = domingo) em Brasília daqui a `min` minutos. */
+const horaDaqui = (min: number) => new Date(Date.now() + min * 60_000).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
+const diaDaqui = (min: number) => new Date(Date.now() + min * 60_000 - 3 * 36e5).getUTCDay();
+/** Horário de um dia só: abre daqui a `min` minutos e fica 1 h aberto. */
+const abreDaqui = (min: number) => ({ dias: Array.from({ length: 7 }, (_, i) => (i === diaDaqui(min) ? [[horaDaqui(min), horaDaqui(min + 60)]] : [])), feriado: null });
+const loops = (d: number) => '0000000'.slice(0, d) + '1' + '0000000'.slice(d + 1);
+
+test('tomadas: temporizador de religar, timers na nuvem, reinício e retorno de energia', async (t) => {
+  const { f, banco } = await tuyaFalsa(t);
+  const { app, req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const { id } = (await req('POST', '/api/admin/totens', { nome: 'Academia Atletic' })).body;
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/tomada`, { tomada_id: 'tomada2' })).status, 200);
+
+  // Fechado agora e abre daqui a 10 h: o desligar já programa o religar na própria tomada (vale sem internet)
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: abreDaqui(600) })).status, 200);
+  await app.seguirHorarios();
+  const desligar = f.comandos.at(-1);
+  assert.equal(desligar.switch_1, false);
+  assert.ok(desligar.countdown_1 > 35_900 && desligar.countdown_1 <= 36_000, String(desligar.countdown_1));
+  // Timers na nuvem (valem com o PC desligado): um para ligar e outro para desligar, no fuso de Brasília
+  const timers = () => f.timers.map((x) => [x.alias_name, x.time, x.loops, x.functions[0].code, x.functions[0].value, x.timezone_id].join()).sort();
+  assert.deepEqual(timers(), [
+    ['superajudante', horaDaqui(600), loops(diaDaqui(600)), 'switch_1', true, 'America/Sao_Paulo'].join(),
+    ['superajudante', horaDaqui(660), loops(diaDaqui(660)), 'switch_1', false, 'America/Sao_Paulo'].join(),
+  ].sort());
+
+  // Horário trocado com a tomada desligada: sem virada, mas o ciclo manda de novo com o temporizador novo.
+  // Os timers do sistema são trocados; um timer criado no app pelo usuário fica
+  f.timers.push({ timer_id: 'do-app', alias_name: 'Meu timer', time: '05:00', loops: '1111111', functions: [{ code: 'switch_1', value: true }] });
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: abreDaqui(300) })).status, 200);
+  await app.seguirHorarios();
+  const religar = f.comandos.at(-1);
+  assert.equal(religar.switch_1, false);
+  assert.ok(religar.countdown_1 > 17_900 && religar.countdown_1 <= 18_000, String(religar.countdown_1));
+  assert.deepEqual(f.apagados, ['1', '2']);
+  assert.deepEqual(f.timers.map((x) => x.timer_id).sort(), ['3', '4', 'do-app']);
+  // 24 h: nenhum timer do sistema, e liga sem temporizador
+  const sempre = { dias: Array.from({ length: 7 }, () => [['00:00', '00:00']]), feriado: null };
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: sempre })).status, 200);
+  assert.deepEqual(f.timers.map((x) => x.timer_id), ['do-app']);
+  let n = f.comandos.length;
+  await app.seguirHorarios();
+  assert.deepEqual(f.comandos.slice(n), [{ switch_1: true, countdown_1: 0 }]);
+  let info = (await req('GET', `/api/admin/totens/${id}/tomada`)).body;
+  assert.deepEqual([info.retorno, info.timers_erro, typeof info.timers_em], ['power_on', null, 'string']);
+
+  // Conta sem o serviço de timers: o horário salva e o painel mostra o erro
+  f.timersFalham = true;
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: null })).status, 200);
+  info = (await req('GET', `/api/admin/totens/${id}/tomada`)).body;
+  assert.match(info.timers_erro, /No permissions/);
+  f.timersFalham = false;
+
+  // Reiniciar: desliga com o temporizador de 15 s (a tomada religa sozinha); o ciclo não religa antes da hora
+  await app.seguirHorarios();
+  n = f.comandos.length;
+  assert.deepEqual((await req('POST', `/api/admin/totens/${id}/reiniciar`)).body, { ok: true });
+  assert.deepEqual(f.comandos.slice(n), [{ switch_1: false, countdown_1: 15 }]);
+  await app.seguirHorarios();
+  assert.equal(f.comandos.length, n + 1);
+  await banco`update totens set tomada_pedido = jsonb_set(tomada_pedido, '{desde}', to_jsonb(1)) where id = ${id}`; // os 15 s passaram
+  await app.seguirHorarios();
+  assert.deepEqual(f.comandos.slice(n + 1), [{ switch_1: true, countdown_1: 0 }]);
+  const eventos = (await req('GET', `/api/admin/totens/${id}/tomada`)).body.eventos.slice(0, 2).map((e: any) => [e.origem, e.ligada, e.quem]);
+  assert.deepEqual(eventos, [['painel', true, 'admin'], ['painel', false, 'admin']]);
+  assert.equal((await req('POST', '/api/admin/totens/999999/reiniciar')).status, 404);
+
+  // Quando a energia voltar: ligar, ficar desligada ou o último estado
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/retorno`, { valor: 'last' })).status, 200);
+  assert.deepEqual(f.comandos.at(-1), { relay_status: 'last' });
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/retorno`, { valor: 'x; drop' })).status, 400);
+
+  // Tomada solta do totem: os timers do sistema saem dela (senão ela seguiria ligando e desligando sozinha)
+  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: abreDaqui(300) });
+  assert.equal(f.timers.length, 3);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/tomada`, { tomada_id: null })).status, 200);
+  assert.deepEqual(f.timers.map((x) => x.timer_id), ['do-app']);
+  await req('DELETE', `/api/admin/totens/${id}`);
 });
 

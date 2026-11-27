@@ -1,12 +1,14 @@
 // Tomadas inteligentes pela nuvem da Tuya (Smart Life). As tomadas são pareadas no app Smart Life, e a conta do app
 // fica ligada ao projeto da Tuya (platform.tuya.com). Chaves só no .env: TUYA_ID, TUYA_SEGREDO e TUYA_URL.
 import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { timersDoHorario, type Horarios } from './horarios.ts';
 
 /** Categorias da Tuya que são tomada: cz = tomada, pc = filtro de linha. Fechadura, câmera etc. nunca aparecem no painel. */
 const CATEGORIAS = ['cz', 'pc'];
 
 export type Tomada = { id: string; nome: string; online: boolean };
-export type EstadoTomada = { online: boolean; ligada: boolean | null; potencia_w: number | null; tensao_v: number | null };
+/** retorno: o que a tomada faz quando a energia volta (relay_status: power_on, power_off ou last). */
+export type EstadoTomada = { online: boolean; ligada: boolean | null; potencia_w: number | null; tensao_v: number | null; retorno: string | null };
 export type EventoTuya = { em: number; ligada: boolean };
 
 export const tuyaConfigurada = () => Boolean(process.env.TUYA_ID && process.env.TUYA_SEGREDO);
@@ -15,7 +17,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 let token = { valor: '', vence: 0 };
 
 /** Chamada assinada (HMAC-SHA256 de id + token + hora + nonce + método, hash do corpo e caminho com os parâmetros em ordem alfabética). */
-async function chamar(metodo: 'GET' | 'POST', caminho: string, corpo?: unknown, comToken = true): Promise<any> {
+async function chamar(metodo: 'GET' | 'POST' | 'DELETE', caminho: string, corpo?: unknown, comToken = true): Promise<any> {
   const ID = process.env.TUYA_ID, SEGREDO = process.env.TUYA_SEGREDO;
   if (!ID || !SEGREDO) throw Object.assign(new Error('Tomadas não configuradas: falta TUYA_ID e TUYA_SEGREDO no .env do servidor.'), { statusCode: 503, publico: true });
   if (comToken && Date.now() > token.vence) await renovarToken();
@@ -61,8 +63,9 @@ export async function estadosDas(ids: string[]): Promise<Map<string, EstadoTomad
     for (const d of devices) {
       const valor = (code: string) => (d.status as { code: string; value: unknown }[] ?? []).find((s) => s.code === code)?.value;
       const decimo = (v: unknown) => (typeof v === 'number' ? v / 10 : null); // cur_power e cur_voltage vêm com 1 casa (scale 1)
-      const ligada = valor('switch_1');
-      mapa.set(d.id, { online: Boolean(d.online), ligada: typeof ligada === 'boolean' ? ligada : null, potencia_w: decimo(valor('cur_power')), tensao_v: decimo(valor('cur_voltage')) });
+      const ligada = valor('switch_1'), retorno = valor('relay_status');
+      mapa.set(d.id, { online: Boolean(d.online), ligada: typeof ligada === 'boolean' ? ligada : null, potencia_w: decimo(valor('cur_power')), tensao_v: decimo(valor('cur_voltage')),
+        retorno: typeof retorno === 'string' ? retorno : null });
     }
   }
   return mapa;
@@ -75,14 +78,31 @@ export async function estadoDa(id: string): Promise<EstadoTomada> {
 }
 
 /**
- * Liga ou desliga. `desligarEmSeg`: ao ligar, programa o temporizador da própria tomada para desligar sozinha
- * (até 24 h): se a internet ou o servidor cair durante o dia, a TV ainda desliga no horário.
+ * Liga ou desliga. `temporizadorSeg` programa o temporizador da própria tomada (até 24 h), que inverte o estado sozinho:
+ * ligando, desliga no fechamento; desligando, religa na abertura. Assim o horário segue mesmo sem internet ou sem o PC.
  */
-export async function comandar(id: string, ligar: boolean, desligarEmSeg?: number | null) {
-  const commands: { code: string; value: boolean | number }[] = [{ code: 'switch_1', value: ligar }];
-  // Desligando, zera o temporizador; ligando sem horário de desligar, também (não sobra um temporizador antigo)
-  commands.push({ code: 'countdown_1', value: ligar && desligarEmSeg ? Math.min(86400, Math.max(60, Math.round(desligarEmSeg))) : 0 });
-  await chamar('POST', `/v1.0/devices/${id}/commands`, { commands });
+export async function comandar(id: string, ligar: boolean, temporizadorSeg?: number | null) {
+  // Sem temporizador manda 0: não sobra um temporizador antigo invertendo a tomada fora de hora
+  const countdown = temporizadorSeg ? Math.min(86400, Math.max(1, Math.round(temporizadorSeg))) : 0;
+  await chamar('POST', `/v1.0/devices/${id}/commands`, { commands: [{ code: 'switch_1', value: ligar }, { code: 'countdown_1', value: countdown }] });
+}
+
+/** O que a tomada faz quando a energia volta. */
+export async function definirRetorno(id: string, valor: 'power_on' | 'power_off' | 'last') {
+  await chamar('POST', `/v1.0/devices/${id}/commands`, { commands: [{ code: 'relay_status', value: valor }] });
+}
+
+const ALIAS = 'superajudante'; // só os timers com este nome são do sistema; os criados no app Smart Life ficam
+/** Troca os timers semanais da tomada na nuvem da Tuya pelos do horário (valem com o PC desligado). */
+export async function gravarTimers(id: string, h: Horarios | null) {
+  const r = await chamar('GET', `/v2.0/cloud/timer/device/${id}`);
+  // shortcut: formato da lista e nome do id ainda não conferidos numa tomada real (Task 10); aceita as duas formas
+  const antigos = (Array.isArray(r) ? r : r?.list ?? []).filter((x: any) => x.alias_name === ALIAS).map((x: any) => x.timer_id ?? x.id);
+  if (antigos.length) await chamar('DELETE', `/v2.0/cloud/timer/device/${id}/batch?timer_ids=${antigos.join(',')}`);
+  for (const t of timersDoHorario(h))
+    await chamar('POST', `/v2.0/cloud/timer/device/${id}`, {
+      alias_name: ALIAS, time: t.hora, loops: t.loops, timezone_id: 'America/Sao_Paulo', functions: [{ code: 'switch_1', value: t.ligar }],
+    });
 }
 
 /** Liga e desliga registrados pela Tuya num período (inclui o botão da tomada, o app e o temporizador). */
