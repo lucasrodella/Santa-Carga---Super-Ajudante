@@ -569,3 +569,30 @@ test('monitor: estado, consumo, alertas no Telegram, Tuya fora do ar e venciment
   await req('DELETE', `/api/admin/totens/${id}`);
   await req('DELETE', `/api/admin/totens/${semTomada}`);
 });
+
+test('relatório do mês: % no ar no horário, horas e kWh por totem', async (t) => {
+  const { app, req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const { default: postgres } = await import('postgres');
+  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+  t.after(() => banco.end());
+  const { id } = (await req('POST', '/api/admin/totens', { nome: 'Totem do relatório' })).body;
+  // Segundas, 08:00–12:00; nos outros dias fechado. Mês já fechado (outubro): o mês corrente só conta até agora
+  const so = Array.from({ length: 7 }, (_, i) => (i === 1 ? [['08:00', '12:00']] : []));
+  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: { dias: so, feriado: null } });
+  const em = (s: string) => new Date(s + '-03:00');
+  // O estado vem de setembro (antes do mês); cai às 09:00 e volta às 10:00 de 12/10
+  await banco`insert into estado_eventos (totem_id, em, online, ligada, no_ar) values
+    (${id}, ${em('2026-09-20T10:00:00')}, true, true, true),
+    (${id}, ${em('2026-10-12T09:00:00')}, false, null, false),
+    (${id}, ${em('2026-10-12T10:00:00')}, true, true, true)`;
+  // 62 W de 10:00 a 10:58, a cada 2 min; a última leitura vale até 5 min: 62 W × 63 min ≈ 0,07 kWh
+  for (let m = 0; m < 60; m += 2) await banco`insert into consumo (totem_id, em, potencia_w) values (${id}, ${new Date(em('2026-10-12T10:00:00').getTime() + m * 60_000)}, 62)`;
+
+  assert.equal((await req('GET', '/api/admin/relatorio?mes=2026-13')).status, 400);
+  const linha = (await req('GET', '/api/admin/relatorio?mes=2026-10')).body.find((l: any) => l.totem_id === id);
+  // Segundas de outubro: 05, 12, 19 e 26 = 4 × 4 h = 16 h de horário; fora do ar só 1 h
+  assert.deepEqual(linha, { totem_id: id, nome: 'Totem do relatório', percentual: 93.8, horas_no_ar: 15, horas_horario: 16, horas_sem_dados: 0, kwh: 0.07 });
+  await req('DELETE', `/api/admin/totens/${id}`);
+});

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
 import { decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
 import { enviarTelegram, telegramConfigurado } from './telegram.ts';
+import { kwhDoPeriodo, resumoDoPeriodo } from './relatorio.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
 import { copiarBanco } from './backup.ts';
 
@@ -521,6 +522,36 @@ export async function criarApp() {
       if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
       await definirRetorno(totem.tomada_id, (req.body as { valor: 'power_on' | 'power_off' | 'last' }).valor);
       return { ok: true };
+    });
+
+    // Relatório do mês por totem: % do horário de funcionamento no ar, horas e kWh
+    admin.get('/relatorio', {
+      schema: { querystring: { type: 'object', required: ['mes'], properties: { mes: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' } } } },
+    }, async (req) => {
+      const { mes } = req.query as { mes: string };
+      const [ano, m] = mes.split('-').map(Number);
+      const inicio = Date.parse(`${mes}-01T00:00:00-03:00`);
+      const fim = Math.min(Date.parse(`${m === 12 ? ano + 1 : ano}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01T00:00:00-03:00`), Date.now()); // mês corrente: até agora
+      const [totens, antes, eventos, consumo, feriados] = await Promise.all([
+        sql`select id, nome, horarios, uf, cidade_ibge from totens order by nome`,
+        // O estado no começo do mês é o do último evento antes dele
+        sql`select distinct on (totem_id) totem_id, em, no_ar from estado_eventos where em < ${new Date(inicio)} order by totem_id, em desc`,
+        sql`select totem_id, em, no_ar from estado_eventos where em >= ${new Date(inicio)} and em < ${new Date(fim)}`,
+        sql`select totem_id, em, potencia_w from consumo where em >= ${new Date(inicio)} and em < ${new Date(fim)}`,
+        sql`select data::text as data, escopo from feriados where data >= ${mes + '-01'}::date and data < ${mes + '-01'}::date + interval '1 month'`,
+      ]);
+      const horas = (min: number) => Math.round(min / 6) / 10;
+      return totens.map((t) => {
+        const ev = [...antes, ...eventos].filter((e) => e.totem_id === t.id).map((e) => ({ em: +e.em, no_ar: e.no_ar }));
+        const r = resumoDoPeriodo(ev, t.horarios as Horarios | null, feriadosDoTotem(t, feriados as any), inicio, fim);
+        const kwh = kwhDoPeriodo(consumo.filter((c) => c.totem_id === t.id).map((c) => ({ em: +c.em, w: c.potencia_w })), inicio, fim);
+        return {
+          totem_id: t.id, nome: t.nome,
+          percentual: r.minutosHorario ? Math.round((r.minutosNoAr / r.minutosHorario) * 1000) / 10 : null,
+          horas_no_ar: horas(r.minutosNoAr), horas_horario: horas(r.minutosHorario), horas_sem_dados: horas(r.minutosSemDados),
+          kwh: Math.round(kwh * 100) / 100,
+        };
+      });
     });
 
     // Próximos feriados que valem para um estado e uma cidade (o painel mostra para conferência)
