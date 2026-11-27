@@ -590,6 +590,27 @@ export async function criarApp() {
     admin.get('/totens/:id/alertas', { schema: { params: id } }, async (req) =>
       sql`select tipo, aberto_em, fechado_em from alertas where totem_id = ${(req.params as any).id} order by aberto_em desc limit 20`);
 
+    // Configurações: o que está ligado no .env (as chaves não saem do servidor) e o vencimento da conta da Tuya
+    admin.get('/config', async () => {
+      const [exp] = await sql`select valor from config where chave = 'tuya_expira_em'`;
+      return { tuya: tuyaConfigurada(), telegram: telegramConfigurado(), tuya_expira_em: typeof exp?.valor === 'string' ? exp.valor : null };
+    });
+    admin.put('/config', {
+      schema: { body: { type: 'object', required: ['tuya_expira_em'], additionalProperties: false, properties: { tuya_expira_em: { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$' } } } },
+    }, async (req) => {
+      const { tuya_expira_em } = req.body as { tuya_expira_em: string | null };
+      if (tuya_expira_em === null) await sql`delete from config where chave = 'tuya_expira_em'`;
+      else await sql`insert into config (chave, valor) values ('tuya_expira_em', ${sql.json(tuya_expira_em)}) on conflict (chave) do update set valor = excluded.valor`;
+      await sql`delete from config where chave = 'tuya_aviso_em'`; // data nova: o aviso do dia pode sair de novo
+      return { ok: true };
+    });
+    admin.post('/config/telegram-teste', async () => {
+      if (!telegramConfigurado())
+        throw Object.assign(new Error('Telegram não configurado: falta TELEGRAM_TOKEN e TELEGRAM_CHAT_ID no .env do servidor.'), { statusCode: 503, publico: true });
+      await enviarTelegram('✅ Teste do Super Ajudante: os alertas chegam aqui.').catch((e) => { throw Object.assign(e, { statusCode: 502, publico: true }); });
+      return { ok: true };
+    });
+
     // Próximos feriados que valem para um estado e uma cidade (o painel mostra para conferência)
     admin.get('/feriados', {
       schema: { querystring: { type: 'object', properties: { uf: { type: 'string', pattern: '^[A-Z]{2}$' }, ibge: { type: 'integer' } } } },

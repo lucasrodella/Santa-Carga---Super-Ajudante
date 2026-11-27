@@ -639,3 +639,35 @@ test('principal: resumo dos totens, consumo do dia e alertas recentes', async (t
 
   await banco`delete from totens where id in ${banco([ok, ruim])}`;
 });
+
+test('configurações: vencimento da conta Tuya e mensagem de teste no Telegram', async (t) => {
+  const { req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+
+  assert.equal((await req('PUT', '/api/admin/config', { tuya_expira_em: '2027-3-1' })).status, 400);
+  assert.equal((await req('PUT', '/api/admin/config', { tuya_expira_em: '2027-03-01' })).status, 200);
+  const tuya = Boolean(process.env.TUYA_ID && process.env.TUYA_SEGREDO);
+  assert.deepEqual((await req('GET', '/api/admin/config')).body, { tuya, telegram: Boolean(process.env.TELEGRAM_TOKEN && process.env.TELEGRAM_CHAT_ID), tuya_expira_em: '2027-03-01' });
+  await req('PUT', '/api/admin/config', { tuya_expira_em: null });
+  assert.equal((await req('GET', '/api/admin/config')).body.tuya_expira_em, null);
+
+  // Sem as chaves do Telegram (o .env pode ter as de verdade): 503 com o que falta
+  const antes = { TELEGRAM_TOKEN: process.env.TELEGRAM_TOKEN, TELEGRAM_CHAT_ID: process.env.TELEGRAM_CHAT_ID };
+  delete process.env.TELEGRAM_TOKEN;
+  delete process.env.TELEGRAM_CHAT_ID;
+  const sem = await req('POST', '/api/admin/config/telegram-teste');
+  for (const [k, v] of Object.entries(antes)) if (v !== undefined) process.env[k] = v;
+  assert.equal(sem.status, 503);
+  assert.equal(sem.body.erro, 'Telegram não configurado: falta TELEGRAM_TOKEN e TELEGRAM_CHAT_ID no .env do servidor.');
+
+  const tg = await telegramFalso(t);
+  assert.equal((await req('GET', '/api/admin/config')).body.telegram, true);
+  assert.equal((await req('POST', '/api/admin/config/telegram-teste')).status, 200);
+  assert.deepEqual(tg.msgs, ['✅ Teste do Super Ajudante: os alertas chegam aqui.']);
+  // Telegram recusou: o erro dele volta para a tela
+  tg.falhar = true;
+  const falhou = await req('POST', '/api/admin/config/telegram-teste');
+  assert.equal(falhou.status, 502);
+  assert.match(falhou.body.erro, /^Telegram: /);
+});

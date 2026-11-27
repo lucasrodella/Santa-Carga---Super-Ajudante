@@ -1,0 +1,106 @@
+# Super Ajudante
+
+Sistema da Santa Carga Presidente Prudente. Liga e desliga os totens no horário das lojas pelas tomadas inteligentes, avisa no Telegram quando um totem cai e mostra quanto tempo cada um ficou no ar e quanto gastou de energia.
+
+```
+server/   API em Fastify (Node 26 + TypeScript) + PostgreSQL embutido. Também serve o painel pronto.
+web/      Painel em Next.js (vira site estático em web/out)
+```
+
+O sistema roda no PC do escritório. Os celulares entram pela **Tailscale**, sem abrir porta na internet.
+
+## Como funciona
+
+1. Em **Totens**, cadastre o totem (nome e local) e, na página dele, **Escolher tomada**.
+2. No botão do relógio, defina o horário de funcionamento da loja (vários horários por dia, madrugada e feriados). A tomada segue esse horário de três jeitos, um cobrindo o outro:
+   - o servidor confere a cada minuto e manda ligar ou desligar;
+   - o horário fica gravado na nuvem da Tuya, então funciona com o PC desligado;
+   - a própria tomada guarda um temporizador até a próxima virada, então funciona até sem internet na loja.
+3. A cada 2 minutos o servidor lê estado e consumo de cada tomada. Dentro do horário, avisa no Telegram:
+   - tomada **sem conexão** há 10 min;
+   - **energia desligada** há 5 min;
+   - **TV sem consumo** (abaixo do limite em W do totem) há 10 min.
+
+   Depois avisa de novo a cada 2 h, e avisa quando volta ao normal. Na abertura da loja há 10 min de tolerância.
+4. **Principal** mostra quantos totens estão no ar, com problema e fora do horário, com os botões Ligar, Desligar e Reiniciar (Reiniciar corta a energia por 15 s).
+5. **Relatórios**: por mês, a porcentagem do horário em que cada totem ficou no ar, as horas e o kWh. Imprimir → PDF. Horas com o PC desligado aparecem como "sem dados" e não contam na porcentagem.
+
+## Instalar no PC
+
+Precisa do Node 26+ e do Google Drive para computador.
+
+```bash
+cd web && npm install && npm run build      # gera o painel em web/out
+cd ../server && npm install
+copy .env.example .env                        # e preencha (veja abaixo)
+```
+
+### `.env`
+
+Tudo está explicado em `server/.env.example`. O `.env` nunca vai para o git. Pontos importantes:
+
+- `DB_PORTA` tem que ser a mesma porta do `DATABASE_URL` (padrão 5434).
+- `ADMIN_PASSWORD` e `SEGREDO`: troque os dois.
+
+### Primeiro login e administradores
+
+O login `ADMIN_USER` / `ADMIN_PASSWORD` do `.env` só serve para o primeiro acesso. Em **Administradores**, cadastre os três sócios. Ao cadastrar o primeiro, o login do `.env` deixa de valer.
+
+### Banco no Google Drive
+
+Os dados ficam em `PGDATA_DIR`, dentro do Google Drive, para não se perderem se o PC der problema.
+
+- No Drive, marque a pasta **BANCO DADOS - SISTEMA** como **Disponível off-line**.
+- **Nunca** rode o sistema em dois PCs ao mesmo tempo apontando para a mesma pasta: o banco estraga.
+- Todo dia o servidor grava uma cópia em `BACKUP_DIR` (pasta `copias`, 7 arquivos, um por dia da semana). Para restaurar num banco vazio, com o servidor ligado, em outro terminal dentro de `server/`:
+
+  ```bash
+  npm run restaurar -- "H:\Meu Drive\Santa Carga - Presidente Prudente\BANCO DADOS - SISTEMA\copias\superajudante-3.json.gz"
+  ```
+
+  O número é o dia da semana (0 = domingo … 6 = sábado).
+
+## Abrir e fechar
+
+Na raiz do projeto:
+
+```bash
+npm start
+```
+
+O painel fica em http://127.0.0.1:2222. Para fechar, use **Ctrl+C** nessa janela: assim o banco desliga direito. Fechar a janela no X também funciona, porque o banco se recupera sozinho ao abrir, mas o Ctrl+C é o jeito certo.
+
+Outros comandos da raiz:
+- `npm run build`: refaz o painel depois de mexer em `web/`.
+- `npm test`: testa a API no banco `superajudante_teste`, nunca no principal.
+
+## Tomadas (Tuya / Smart Life)
+
+1. Instale o app **Smart Life** e crie uma conta só para as lojas.
+2. As tomadas que estão no app **EKAZA** precisam ser pareadas de novo no Smart Life: remova do EKAZA, segure o botão da tomada até piscar rápido e adicione no Smart Life.
+3. Em [platform.tuya.com](https://platform.tuya.com):
+   - crie um projeto Cloud no data center **Western America**, com os serviços IoT Core, Authorization Token Management e Smart Home Basic Service;
+   - na aba Devices → **Link App Account**, ligue a conta do Smart Life;
+   - copie o Access ID e o Access Secret para `TUYA_ID` e `TUYA_SEGREDO`.
+4. A conta de desenvolvedor da Tuya vence de tempos em tempos. Em **Configurações**, anote a data de vencimento: o Telegram avisa todo dia nos últimos 15 dias. Para estender, peça em platform.tuya.com.
+
+## Alertas no Telegram
+
+1. No Telegram, fale com o **@BotFather**, use `/newbot` e copie o token para `TELEGRAM_TOKEN`.
+2. Crie um grupo com os três sócios e adicione o bot.
+3. Mande uma mensagem no grupo e abra `https://api.telegram.org/bot<TOKEN>/getUpdates`. O `chat.id` do grupo (número negativo) vai em `TELEGRAM_CHAT_ID`.
+4. Reinicie o servidor e, em **Configurações**, clique em **Enviar mensagem de teste**.
+
+## Acesso pelos celulares (Tailscale)
+
+1. Instale a Tailscale no PC e entre com a conta da empresa.
+2. Num terminal do PC:
+
+   ```bash
+   tailscale serve --bg 2222
+   ```
+
+   Ele mostra o endereço `https://<pc>.<tailnet>.ts.net`. Ponha esse endereço em `PAINEL_URL` no `.env`, para os alertas do Telegram abrirem o totem certo.
+3. Nos celulares dos sócios, instale o app **Tailscale**, entre na mesma conta e abra o endereço no navegador.
+
+O servidor só escuta no próprio PC (`127.0.0.1`). Quem leva o painel aos celulares é a Tailscale, e só para quem está na rede de vocês.
