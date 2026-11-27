@@ -1,0 +1,74 @@
+# ============ Segredos e dados (NUNCA no git) ============
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+google-services.json
+credentials*.json
+service-account*.json
+
+# Banco local e arquivos enviados (vídeos/imagens dos anunciantes)
+server/.pgdata/
+server/uploads/
+uploads/
+uploads-teste/
+*.sql.gz
+*.dump
+*.backup
+# Cópias de segurança do banco (têm hash de senha e tokens das TVs)
+backups/
+backups-teste/
+
+# ============ Node / TypeScript ============
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+*.tsbuildinfo
+coverage/
+.eslintcache
+
+# ============ Next.js ============
+web/.next/
+web/out/
+web/next-env.d.ts
+.vercel/
+
+# ============ Android / Kotlin / Gradle ============
+.gradle/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+output-metadata.json
+.kotlin/
+# O wrapper do Gradle deve ir para o git
+!gradle/wrapper/gradle-wrapper.jar
+
+# ============ IDEs / sistema ============
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+
+# Sessão e arquivos do WhatsApp do CRM removido (dados locais, nunca no git)
+server/whatsapp/
+server/whatsapp-midia/
