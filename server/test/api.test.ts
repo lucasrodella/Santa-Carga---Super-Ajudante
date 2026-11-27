@@ -1,0 +1,322 @@
+// Fluxo completo contra o banco de TESTE (superajudante_teste), nunca o principal.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+process.env.NODE_ENV = 'test';
+process.env.ADMIN_PASSWORD ??= 'senha-teste';
+process.env.SEGREDO ??= 'segredo-teste';
+process.env.DATABASE_URL = (process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5434/superajudante').replace(/\/[^/]+$/, '/superajudante_teste');
+if (process.env.DB_EMBUTIDO === '1') {
+  const parar = await (await import('../src/db-dev.ts')).iniciarBancoDev();
+  if (parar) after(parar);
+}
+const { criarApp } = await import('../src/app.ts');
+// shortcut: o Node no Windows às vezes aborta ao sair ("UV_HANDLE_CLOSING ... async.c") com testes já aprovados;
+// uma pausa curta no fim evita. Tirar quando atualizar o Node e o teste passar sem ela (ver Bug 18 do Visulora).
+after(() => new Promise((r) => setTimeout(r, 300)));
+
+/** App + login do .env + atalho de requisição. */
+async function abrir(t: any) {
+  const app: any = await criarApp();
+  t.after(() => app.close());
+  const req = async (method: string, url: string, opts: { token?: string; json?: unknown } = {}) => {
+    const r = await app.inject({ method, url, headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {}, ...(opts.json !== undefined && { payload: opts.json }) });
+    return { status: r.statusCode, body: r.body ? r.json() : null };
+  };
+  return { app, req };
+}
+
+test('login e cadastro de totens', async (t) => {
+  const { req } = await abrir(t);
+  assert.equal((await req('POST', '/api/login', { json: { usuario: 'admin', senha: 'errada' } })).status, 401);
+  const { token } = (await req('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  assert.equal((await req('GET', '/api/admin/totens')).status, 401);
+  // "Manter conectado": o token vale 30 dias em vez de 12 h
+  const validade = (tk: string) => (Number(tk.split('.')[1]) - Date.now()) / 3600_000;
+  assert.ok(validade(token) > 11 && validade(token) <= 12);
+  const lembrado = (await req('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD, lembrar: true } })).body.token;
+  assert.ok(validade(lembrado) > 30 * 24 - 1 && validade(lembrado) <= 30 * 24);
+  assert.equal((await req('GET', '/api/admin/totens', { token: token + 'x' })).status, 401);
+
+  assert.equal((await req('POST', '/api/admin/totens', { token, json: { nome: '' } })).status, 400);
+  const { id } = (await req('POST', '/api/admin/totens', { token, json: { nome: 'Academia Atletic', local: 'Av. Brasil, 100' } })).body;
+  const criado = (await req('GET', '/api/admin/totens', { token })).body.find((x: any) => x.id === id);
+  assert.deepEqual([criado.nome, criado.local, criado.uf, criado.cidade, criado.cidade_ibge, criado.limite_w, criado.tomada, criado.fora_do_horario],
+    ['Academia Atletic', 'Av. Brasil, 100', 'SP', 'Presidente Prudente', 3541406, 5, null, false]);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}`, { token, json: { nome: 'Academia Atletic Centro', limite_w: 8 } })).status, 200);
+  const editado = (await req('GET', '/api/admin/totens', { token })).body.find((x: any) => x.id === id);
+  assert.deepEqual([editado.nome, editado.local, editado.limite_w], ['Academia Atletic Centro', null, 8]);
+  assert.equal((await req('DELETE', `/api/admin/totens/${id}`, { token })).status, 200);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}`, { token, json: { nome: 'x' } })).status, 404);
+});
+
+test('administradores: o primeiro cadastrado desativa a senha do .env', async (t) => {
+  const { req } = await abrir(t);
+  const { default: postgres } = await import('postgres');
+  const sql = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+  // O banco de teste começa e termina sem administradores (os outros testes entram pela senha do .env)
+  const limpar = () => sql`delete from administradores`;
+  await limpar();
+  t.after(async () => { await limpar(); await sql.end(); });
+  const entrar = async (usuario: string, senha: string) => (await req('POST', '/api/login', { json: { usuario, senha } })).body?.token;
+
+  const env = await entrar('admin', process.env.ADMIN_PASSWORD!);
+  assert.ok(env);
+  assert.equal((await req('POST', '/api/admin/administradores', { token: env, json: { nome: 'Ana', usuario: 'ana', senha: '123' } })).status, 400); // senha curta
+  assert.equal((await req('POST', '/api/admin/administradores', { token: env, json: { nome: 'Ana', usuario: 'ana', senha: 'segredo1' } })).status, 200);
+  // Com um administrador no banco, a senha do .env e o login aberto com ela deixam de valer
+  assert.equal(await entrar('admin', process.env.ADMIN_PASSWORD!), undefined);
+  assert.equal((await req('GET', '/api/admin/totens', { token: env })).status, 401);
+  assert.equal(await entrar('ana', 'errada'), undefined);
+  const ana = await entrar('ANA', 'segredo1'); // usuário sem diferença de maiúsculas
+  const lista = (await req('GET', '/api/admin/administradores', { token: ana })).body;
+  assert.deepEqual(lista.map((a: any) => [a.usuario, a.eu, 'senha_hash' in a]), [['ana', true, false]]);
+  const anaId = lista[0].id;
+  assert.equal((await req('POST', '/api/admin/administradores', { token: ana, json: { nome: 'Outra', usuario: 'Ana', senha: 'segredo2' } })).status, 409);
+  assert.equal((await req('DELETE', `/api/admin/administradores/${anaId}`, { token: ana })).status, 409); // último
+  const { id: beto } = (await req('POST', '/api/admin/administradores', { token: ana, json: { nome: 'Beto', usuario: 'beto', senha: 'segredo2' } })).body;
+  // Editar sem senha mantém a atual; com senha nova, troca
+  assert.equal((await req('PUT', `/api/admin/administradores/${beto}`, { token: ana, json: { nome: 'Beto S.', usuario: 'beto', senha: '' } })).status, 200);
+  const betoAntigo = await entrar('beto', 'segredo2');
+  assert.equal((await req('GET', '/api/admin/totens', { token: betoAntigo })).status, 200);
+  await req('PUT', `/api/admin/administradores/${beto}`, { token: ana, json: { nome: 'Beto S.', usuario: 'beto', senha: 'nova-senha' } });
+  assert.equal(await entrar('beto', 'segredo2'), undefined);
+  assert.equal((await req('GET', '/api/admin/totens', { token: betoAntigo })).status, 401); // senha trocada derruba o login aberto com a antiga
+  const tokenBeto = await entrar('beto', 'nova-senha');
+  assert.equal((await req('DELETE', `/api/admin/administradores/${beto}`, { token: ana })).status, 200);
+  assert.equal((await req('GET', '/api/admin/totens', { token: tokenBeto })).status, 401); // excluído perde o acesso na hora
+});
+
+test('horário de funcionamento: dias, madrugada e feriado', async () => {
+  const { ligada } = await import('../src/horarios.ts');
+  const em = (s: string) => Date.parse(s + '-03:00');
+  const so = (dia: number, lista: [string, string][]) => Array.from({ length: 7 }, (_, i) => (i === dia ? lista : []));
+  // 2026-11-09 é segunda-feira (dia 1)
+  const comercial = { dias: so(1, [['08:00', '12:00'], ['14:00', '18:00']]), feriado: null };
+  assert.equal(ligada(null, new Set(), em('2026-11-09T03:00')), true); // sem horário: sempre ligada
+  for (const [hora, esperado] of [['07:59', false], ['08:00', true], ['11:59', true], ['12:00', false], ['15:00', true], ['18:00', false]] as const)
+    assert.equal(ligada(comercial, new Set(), em(`2026-11-09T${hora}`)), esperado, hora);
+  assert.equal(ligada(comercial, new Set(), em('2026-11-10T09:00')), false); // terça sem horário: desligada o dia todo
+  // Passa da meia-noite: liga segunda 22:00 e desliga terça 02:00
+  const bar = { dias: so(1, [['22:00', '02:00']]), feriado: null };
+  assert.equal(ligada(bar, new Set(), em('2026-11-09T23:00')), true);
+  assert.equal(ligada(bar, new Set(), em('2026-11-10T01:59')), true);
+  assert.equal(ligada(bar, new Set(), em('2026-11-10T02:00')), false);
+  assert.equal(ligada(bar, new Set(), em('2026-11-09T01:00')), false); // a madrugada de segunda pertence ao domingo
+  // Feriado: vale a lista do feriado no lugar da do dia; sem lista de feriado, segue o dia normal
+  const feriado = new Set(['2026-11-09']);
+  assert.equal(ligada({ ...comercial, feriado: [] }, feriado, em('2026-11-09T09:00')), false);
+  assert.equal(ligada({ ...comercial, feriado: [['09:00', '10:00']] }, feriado, em('2026-11-09T09:30')), true);
+  assert.equal(ligada({ ...comercial, feriado: [['09:00', '10:00']] }, feriado, em('2026-11-09T11:00')), false);
+  assert.equal(ligada(comercial, feriado, em('2026-11-09T09:00')), true);
+});
+
+test('cópia de segurança: grava, restaura num banco vazio e continua os ids', async (t) => {
+  const { default: postgres } = await import('postgres');
+  const { copiarBanco, restaurarBanco, TABELAS, SEM_COPIA } = await import('../src/backup.ts');
+  const { readFileSync } = await import('node:fs');
+  const origem = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+  const outroBanco = (nome: string) => process.env.DATABASE_URL!.replace(/\/[^/]+$/, '/' + nome);
+  const adm = postgres(outroBanco('postgres'), { onnotice: () => {}, max: 1 });
+  await adm.unsafe('drop database if exists superajudante_restauro');
+  await adm.unsafe("create database superajudante_restauro encoding 'UTF8' template template0");
+  const destino = postgres(outroBanco('superajudante_restauro'), { onnotice: () => {} });
+  t.after(async () => { await origem.end(); await destino.end(); await adm.unsafe('drop database if exists superajudante_restauro'); await adm.end(); });
+
+  // Tabela nova sem entrar na cópia (ou na lista das que ficam de fora) reprova aqui
+  const todas = (await origem`select table_name as t from information_schema.tables where table_schema = 'public'`).map((r) => r.t).sort();
+  assert.deepEqual(todas, [...TABELAS, ...SEM_COPIA].sort());
+  const [totem] = await origem`insert into totens (nome) values ('Totem da cópia') returning id`;
+  await origem`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem) values (${totem.id}, 'copia1', now(), true, 'painel')`;
+
+  const pasta = mkdtempSync(path.join(tmpdir(), 'superajudante-copia-'));
+  const arquivo = await copiarBanco(origem, pasta);
+  assert.ok(arquivo && existsSync(arquivo));
+  assert.equal(await copiarBanco(origem, pasta), null); // a de hoje já existe: não repete
+
+  await destino.unsafe(readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8'));
+  await restaurarBanco(destino, arquivo!);
+  const resumo = (sql: any) => Promise.all(TABELAS.map(async (tb) => (await sql`select count(*)::int as n, md5(coalesce(string_agg(to_jsonb(x)::text, ',' order by to_jsonb(x)::text), '')) as h from ${sql(tb)} x`)[0]));
+  assert.deepEqual(await resumo(destino), await resumo(origem)); // mesmas linhas, com os mesmos valores
+  // O próximo id continua depois do maior restaurado
+  const [{ maior }] = await destino`select max(id)::int as maior from totens`;
+  const [{ id }] = await destino`insert into totens (nome) values ('Restaurado') returning id`;
+  assert.equal(id, maior + 1);
+  await assert.rejects(restaurarBanco(destino, arquivo!), /já tem dados/); // nunca por cima de dados
+  await origem`delete from tomada_eventos where tomada_id = 'copia1'`;
+  await origem`delete from totens where id = ${totem.id}`;
+});
+
+test('baixar: para de ler ao passar do limite', async (t) => {
+  const { baixar } = await import('../src/horarios.ts');
+  // Sem content-length (resposta em pedaços): só dá para saber o tamanho lendo
+  const grande = createServer((_, res) => { res.write(Buffer.alloc(600_000)); res.end(Buffer.alloc(600_000)); });
+  await new Promise<void>((ok) => grande.listen(0, '127.0.0.1', ok));
+  t.after(() => grande.close());
+  const url = `http://127.0.0.1:${(grande.address() as any).port}/`;
+  await assert.rejects(baixar(url, 1_000_000), /grande demais/);
+  assert.equal((await baixar(url, 2_000_000)).buf.length, 1_200_000);
+});
+
+test('tomadas: horário liga e desliga, painel, tomada offline e histórico da Tuya', async (t) => {
+  const { segundosAteDesligar } = await import('../src/horarios.ts');
+  const em = (s: string) => Date.parse(s + '-03:00');
+  const so = (dia: number, lista: [string, string][]) => Array.from({ length: 7 }, (_, i) => (i === dia ? lista : []));
+  const semana = (lista: [string, string][]) => Array.from({ length: 7 }, () => lista);
+  const comercial = { dias: so(1, [['08:00', '12:00']]), feriado: null }; // 2026-11-09 é segunda
+  assert.equal(segundosAteDesligar(comercial, new Set(), em('2026-11-09T11:59:30')), 30);
+  assert.equal(segundosAteDesligar(comercial, new Set(), em('2026-11-09T09:00:00')), 3 * 3600);
+  assert.equal(segundosAteDesligar({ dias: semana([['00:00', '00:00']]), feriado: null }, new Set()), null); // 24 h: não desliga
+
+  // Tuya falsa: uma tomada e uma fechadura na conta; a fechadura nunca aparece para o painel
+  const comandos: any[] = [];
+  let ligadaAgora = false, offline = false, ignora = false, logs: any[] = []; // ignora: a Tuya aceita, mas a tomada não obedece
+  const tuya = createServer((rq, res) => {
+    let corpo = '';
+    rq.on('data', (c) => (corpo += c));
+    rq.on('end', () => {
+      const ok = (result: unknown) => res.end(JSON.stringify({ success: true, result }));
+      const u = new URL(rq.url!, 'http://x');
+      if (!rq.headers.sign || rq.headers.client_id !== 'id-teste') return res.end(JSON.stringify({ success: false, code: 1004, msg: 'sign invalid' }));
+      if (u.pathname === '/v1.0/token') return ok({ access_token: 'tk', expire_time: 7200 });
+      if (rq.headers.access_token !== 'tk') return res.end(JSON.stringify({ success: false, code: 1010, msg: 'token invalid' }));
+      if (u.pathname === '/v1.0/iot-01/associated-users/devices')
+        return ok({ devices: [{ id: 'tomada1', name: 'Tomada loja', category: 'cz', online: true }, { id: 'fechadura1', name: 'Porta', category: 'ms', online: true }] });
+      if (u.pathname === '/v1.0/devices')
+        return ok({ devices: u.searchParams.get('device_ids')!.split(',').filter((id) => id === 'tomada1').map((id) => ({ id, online: !offline,
+          status: [{ code: 'switch_1', value: ligadaAgora }, { code: 'cur_power', value: 123 }, { code: 'cur_voltage', value: 1270 }] })) });
+      if (u.pathname === '/v1.0/devices/tomada1/commands') {
+        if (offline) return res.end(JSON.stringify({ success: false, code: 2001, msg: 'device is offline' }));
+        const { commands } = JSON.parse(corpo);
+        comandos.push(Object.fromEntries(commands.map((c: any) => [c.code, c.value])));
+        if (!ignora) ligadaAgora = commands[0].value;
+        return ok(true);
+      }
+      if (u.pathname === '/v2.0/cloud/thing/tomada1/logs') return ok({ logs });
+      res.statusCode = 404;
+      res.end('{}');
+    });
+  });
+  await new Promise<void>((r) => tuya.listen(0, r));
+  const antes = { TUYA_ID: process.env.TUYA_ID, TUYA_SEGREDO: process.env.TUYA_SEGREDO, TUYA_URL: process.env.TUYA_URL };
+  delete process.env.TUYA_ID;
+  delete process.env.TUYA_SEGREDO;
+  // A tomada falsa tem sempre o mesmo id: sem limpar, sobras de rodadas anteriores atrapalham (evento de ~30 min atrás conta como já copiado)
+  const { default: postgres } = await import('postgres');
+  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+  await banco`delete from tomada_eventos where tomada_id = 'tomada1'`;
+  await banco`update totens set tomada_id = null where tomada_id = 'tomada1'`; // rodada interrompida
+  await banco.end();
+  const app: any = await criarApp();
+  t.after(async () => {
+    for (const [k, v] of Object.entries(antes)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    await app.close();
+    tuya.close();
+  });
+  const admin = (await app.inject({ method: 'POST', url: '/api/login', payload: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).json().token;
+  const req = async (method: string, url: string, json?: unknown) => {
+    const r = await app.inject({ method, url, headers: { authorization: `Bearer ${admin}` }, ...(json !== undefined && { payload: json }) });
+    return { status: r.statusCode, body: r.body ? r.json() : null };
+  };
+  const parear = async (nome: string) => (await req('POST', '/api/admin/totens', { nome })).body;
+  const tela = await parear('Loja da tomada');
+
+  assert.equal((await req('GET', '/api/admin/tomadas')).status, 503); // sem as chaves no .env
+  Object.assign(process.env, { TUYA_ID: 'id-teste', TUYA_SEGREDO: 'segredo-teste', TUYA_URL: `http://127.0.0.1:${(tuya.address() as any).port}` });
+  assert.deepEqual((await req('GET', '/api/admin/tomadas')).body, [{ id: 'tomada1', nome: 'Tomada loja', online: true, totem: null }]);
+  assert.equal((await req('PUT', `/api/admin/totens/${tela.id}/tomada`, { tomada_id: 'fechadura1' })).status, 400);
+  assert.equal((await req('PUT', `/api/admin/totens/${tela.id}/tomada`, { tomada_id: 'tomada1' })).status, 200);
+  assert.equal((await req('GET', '/api/admin/tomadas')).body[0].totem, 'Loja da tomada');
+
+  // Sem horário = sempre ligada: liga uma vez, sem temporizador, e não repete
+  await app.seguirHorarios();
+  await app.seguirHorarios();
+  assert.deepEqual(comandos, [{ switch_1: true, countdown_1: 0 }]);
+  // Desligada o dia todo
+  await req('PUT', `/api/admin/totens/${tela.id}/horarios`, { horarios: { dias: semana([]), feriado: null } });
+  await app.seguirHorarios();
+  assert.deepEqual(comandos.at(-1), { switch_1: false, countdown_1: 0 });
+  // Tomada offline na virada: tenta de novo a cada ciclo até chegar
+  offline = true;
+  await req('PUT', `/api/admin/totens/${tela.id}/horarios`, { horarios: { dias: semana([['00:00', '00:00']]), feriado: null } });
+  await app.seguirHorarios();
+  assert.equal(comandos.length, 2);
+  offline = false;
+  await app.seguirHorarios();
+  assert.deepEqual(comandos.at(-1), { switch_1: true, countdown_1: 0 }); // 24 h ligada: sem temporizador
+
+  // Desligar pelo painel vale até a próxima virada: o ciclo não religa
+  assert.equal((await req('POST', `/api/admin/totens/${tela.id}/tomada`, { ligar: false })).status, 200);
+  await app.seguirHorarios();
+  assert.deepEqual(comandos.at(-1), { switch_1: false, countdown_1: 0 });
+  assert.equal(comandos.length, 4);
+
+  // Histórico da Tuya: o desligar do painel já está gravado (não repete); o botão da tomada entra como 'tomada'
+  logs = [{ code: 'switch_1', value: 'false', event_time: Date.now() }, { code: 'switch_1', value: 'true', event_time: Date.now() - 30 * 60_000 }];
+  await app.copiarHistoricoTomadas();
+  await app.copiarHistoricoTomadas(); // de novo: nada em dobro
+  const info = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body;
+  assert.deepEqual([info.online, info.ligada, info.potencia_w, info.tensao_v, info.erro], [true, false, 12.3, 127, null]);
+  // Lista de totens: consumo da tomada (os totens sem tomada vêm com null)
+  const lista = (await req('GET', '/api/admin/totens')).body;
+  assert.deepEqual(lista.find((x: any) => x.id === tela.id).tomada, { online: true, ligada: false, potencia_w: 12.3, tensao_v: 127 });
+  assert.ok(lista.filter((x: any) => x.id !== tela.id).every((x: any) => x.tomada === null));
+  // Pedida de novo logo em seguida, a lista sai com o estado já lido, sem esperar a Tuya
+  ligadaAgora = true;
+  assert.equal((await req('GET', '/api/admin/totens')).body.find((x: any) => x.id === tela.id).tomada.ligada, false);
+  ligadaAgora = false;
+  assert.deepEqual(info.eventos.map((e: any) => [e.origem, e.ligada, e.quem]), [['painel', false, 'admin'], ['horario', true, null], ['horario', false, null], ['horario', true, null], ['tomada', true, null]]);
+
+  // A Tuya aceitou, mas a tomada não obedeceu (Wi-Fi ruim): o sistema confere e manda de novo, sem repetir no histórico
+  const aguardando = async () => (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.aguardando;
+  const envelhecer = async () => { // finge que o comando foi aceito há mais de 45 s
+    const b = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+    await b`update totens set tomada_pedido = jsonb_set(tomada_pedido, '{aceito_em}', to_jsonb(1)) where id = ${tela.id}`;
+    await b.end();
+  };
+  ignora = true;
+  assert.deepEqual((await req('POST', `/api/admin/totens/${tela.id}/tomada`, { ligar: true })).body, { ok: true, aguardando: false });
+  const n = comandos.length;
+  await app.seguirHorarios(); // menos de 45 s: ainda dá tempo para a tomada obedecer
+  assert.equal(comandos.length, n);
+  assert.equal((await aguardando()).ligar, true);
+  ignora = false;
+  await envelhecer();
+  await app.seguirHorarios();
+  assert.deepEqual([comandos.length, ligadaAgora], [n + 1, true]);
+  await app.seguirHorarios();
+  assert.equal(await aguardando(), null); // conferida
+  // Loja sem energia: a tomada some e volta desligada; o sistema liga de novo quando ela volta
+  offline = true;
+  for (let i = 0; i < 5; i++) await app.seguirHorarios(); // tudo conferido: olha a cada 5 ciclos
+  assert.equal((await aguardando()).ligar, true);
+  ligadaAgora = false;
+  offline = false;
+  await app.seguirHorarios();
+  assert.deepEqual([comandos.length, ligadaAgora], [n + 2, true]);
+  // Pelo painel com a tomada sem conexão: o pedido fica guardado e vai quando ela voltar
+  offline = true;
+  assert.deepEqual((await req('POST', `/api/admin/totens/${tela.id}/tomada`, { ligar: false })).body, { ok: true, aguardando: true });
+  await app.seguirHorarios();
+  assert.equal(comandos.length, n + 2);
+  offline = false;
+  await app.seguirHorarios();
+  assert.deepEqual([comandos.at(-1), ligadaAgora], [{ switch_1: false, countdown_1: 0 }, false]);
+  await app.seguirHorarios();
+  assert.equal(await aguardando(), null);
+  const eventos = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.slice(0, 4).map((e: any) => [e.origem, e.ligada]);
+  assert.deepEqual(eventos, [['painel', false], ['painel', true], ['painel', true], ['painel', false]]); // a volta da falta de energia aparece
+
+  // Uma tomada, um totem
+  const outra = await parear('Outra');
+  assert.equal((await req('PUT', `/api/admin/totens/${outra.id}/tomada`, { tomada_id: 'tomada1' })).status, 409);
+  assert.equal((await req('PUT', `/api/admin/totens/${tela.id}/tomada`, { tomada_id: null })).status, 200);
+  assert.deepEqual((await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body, { tomada_id: null });
+  await req('DELETE', `/api/admin/totens/${tela.id}`);
+  await req('DELETE', `/api/admin/totens/${outra.id}`);
+});
+

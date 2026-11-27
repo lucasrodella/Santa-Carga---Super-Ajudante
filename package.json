@@ -1,0 +1,10 @@
+{
+  "name": "super-ajudante",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix server run dev",
+    "start": "npm --prefix server start",
+    "build": "npm --prefix web run build",
+    "test": "npm --prefix server test"
+  }
+}
