@@ -554,6 +554,42 @@ export async function criarApp() {
       });
     });
 
+    // Principal: quantos totens estão no ar, com problema, fora do horário e sem tomada; kWh do mês até agora
+    admin.get('/resumo', async () => {
+      const agora = Date.now();
+      const mes = new Date(agora - 3 * 36e5).toISOString().slice(0, 7);
+      const inicio = Date.parse(`${mes}-01T00:00:00-03:00`);
+      const [totens, feriados, consumo] = await Promise.all([
+        sql`select id, tomada_id, horarios, uf, cidade_ibge, problema from totens`,
+        feriadosProximos(),
+        sql`select totem_id, em, potencia_w from consumo where em >= ${new Date(inicio)}`,
+      ]);
+      const r = { no_ar: 0, com_problema: 0, fora_do_horario: 0, sem_tomada: 0, kwh_mes: 0 };
+      for (const t of totens) {
+        if (!t.tomada_id) r.sem_tomada++;
+        else if (!ligada(t.horarios as Horarios | null, feriadosDoTotem(t, feriados), agora)) r.fora_do_horario++;
+        else if (t.problema) r.com_problema++;
+        else r.no_ar++;
+        r.kwh_mes += kwhDoPeriodo(consumo.filter((c) => c.totem_id === t.id).map((c) => ({ em: +c.em, w: c.potencia_w })), inicio, agora);
+      }
+      r.kwh_mes = Math.round(r.kwh_mes * 100) / 100;
+      return r;
+    });
+
+    // Leituras de consumo de um dia (horário de Brasília), para o gráfico da página do totem
+    admin.get('/totens/:id/consumo', {
+      schema: { params: id, querystring: { type: 'object', required: ['dia'], properties: { dia: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } } } },
+    }, async (req) => {
+      const { dia } = req.query as { dia: string };
+      const inicio = new Date(`${dia}T00:00:00-03:00`);
+      return sql`select em, potencia_w from consumo where totem_id = ${(req.params as any).id}
+        and em >= ${inicio} and em < ${new Date(+inicio + 864e5)} order by em`;
+    });
+
+    // Últimos 20 alertas do totem, os mais novos primeiro
+    admin.get('/totens/:id/alertas', { schema: { params: id } }, async (req) =>
+      sql`select tipo, aberto_em, fechado_em from alertas where totem_id = ${(req.params as any).id} order by aberto_em desc limit 20`);
+
     // Próximos feriados que valem para um estado e uma cidade (o painel mostra para conferência)
     admin.get('/feriados', {
       schema: { querystring: { type: 'object', properties: { uf: { type: 'string', pattern: '^[A-Z]{2}$' }, ibge: { type: 'integer' } } } },

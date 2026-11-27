@@ -767,10 +767,24 @@ export function AnalyticsBento({
         </div>
       )}
       <Tooltip api={tip} mono={monoFamily} />
-      <style>{`
+      <style>{CORES}</style>
+    </div>
+  );
+}
+
+const CORES = `
 .ab-root{--ab-radar:#12b863;--ab-rev-a:#12b863;--ab-rev-b:#12b863}
 .dark .ab-root{--ab-radar:#3BF08C;--ab-rev-a:#22D3EE;--ab-rev-b:#3BF08C}
-`}</style>
+`;
+
+/** O gráfico de linha do cartão de receita, sozinho (com o balão), para outras páginas. Precisa de 2 pontos ou mais. */
+export function GraficoLinha({ series, caption, name, prefix = "", className = "h-[220px]", monoFamily = "var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace" }: { series: Point[]; caption?: string; name: string; prefix?: string; className?: string; monoFamily?: string }) {
+  const tip = React.useRef(null as TipApi | null) as TipRef;
+  return (
+    <div className={`ab-root flex flex-col ${className}`}>
+      <RevenueChart series={series} caption={caption} name={name} prefix={prefix} colors={["var(--ab-rev-a)", "var(--ab-rev-b)"]} mono={monoFamily} tip={tip} />
+      <Tooltip api={tip} mono={monoFamily} />
+      <style>{CORES}</style>
     </div>
   );
 }

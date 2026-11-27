@@ -596,3 +596,46 @@ test('relatório do mês: % no ar no horário, horas e kWh por totem', async (t)
   assert.deepEqual(linha, { totem_id: id, nome: 'Totem do relatório', percentual: 93.8, horas_no_ar: 15, horas_horario: 16, horas_sem_dados: 0, kwh: 0.07 });
   await req('DELETE', `/api/admin/totens/${id}`);
 });
+
+test('principal: resumo dos totens, consumo do dia e alertas recentes', async (t) => {
+  const { req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const { default: postgres } = await import('postgres');
+  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+  t.after(() => banco.end());
+
+  const antes = (await req('GET', '/api/admin/resumo')).body;
+  // Os dois sempre no horário (sem horário = sempre ligado): um sem problema, um offline
+  const ok = (await req('POST', '/api/admin/totens', { nome: 'Totem resumo ok' })).body.id;
+  const ruim = (await req('POST', '/api/admin/totens', { nome: 'Totem resumo offline' })).body.id;
+  await banco`update totens set tomada_id = 'tomada-resumo-ok' where id = ${ok}`;
+  await banco`update totens set tomada_id = 'tomada-resumo-ruim', problema = 'offline', problema_desde = now() where id = ${ruim}`;
+  // 600 W: uma leitura vale 2 min (até a próxima), a última até agora, no máximo 5 min → 7 min ≈ 0,07 kWh
+  const agora = Date.now();
+  await banco`insert into consumo (totem_id, em, potencia_w) values (${ok}, ${new Date(agora - 10 * 60_000)}, 600), (${ok}, ${new Date(agora - 8 * 60_000)}, 600)`;
+
+  const depois = (await req('GET', '/api/admin/resumo')).body;
+  assert.deepEqual(
+    { no_ar: depois.no_ar - antes.no_ar, com_problema: depois.com_problema - antes.com_problema, fora_do_horario: depois.fora_do_horario - antes.fora_do_horario, sem_tomada: depois.sem_tomada - antes.sem_tomada },
+    { no_ar: 1, com_problema: 1, fora_do_horario: 0, sem_tomada: 0 },
+  );
+  assert.ok(Math.abs(depois.kwh_mes - antes.kwh_mes - 0.07) < 0.011, `kwh_mes ${antes.kwh_mes} → ${depois.kwh_mes}`);
+
+  // Consumo do dia pelo fuso de Brasília: 23:59 de 20/11 é dia 20, 00:01 de 21/11 já não é
+  const em = (s: string) => new Date(s + '-03:00');
+  await banco`insert into consumo (totem_id, em, potencia_w) values
+    (${ok}, ${em('2026-11-20T00:00:00')}, 50), (${ok}, ${em('2026-11-20T23:59:00')}, 60), (${ok}, ${em('2026-11-21T00:01:00')}, 70)`;
+  assert.equal((await req('GET', `/api/admin/totens/${ok}/consumo?dia=2026-11-2`)).status, 400);
+  const dia = (await req('GET', `/api/admin/totens/${ok}/consumo?dia=2026-11-20`)).body;
+  assert.deepEqual(dia.map((l: any) => [Date.parse(l.em), l.potencia_w]), [[+em('2026-11-20T00:00:00'), 50], [+em('2026-11-20T23:59:00'), 60]]);
+
+  // Alertas recentes: os mais novos primeiro
+  await banco`insert into alertas (totem_id, tipo, aberto_em, fechado_em) values
+    (${ruim}, 'desligada', ${em('2026-11-20T09:00:00')}, ${em('2026-11-20T09:30:00')}), (${ruim}, 'offline', ${em('2026-11-21T10:00:00')}, null)`;
+  const alertas = (await req('GET', `/api/admin/totens/${ruim}/alertas`)).body;
+  assert.deepEqual(alertas.map((a: any) => [a.tipo, Date.parse(a.aberto_em), a.fechado_em && Date.parse(a.fechado_em)]),
+    [['offline', +em('2026-11-21T10:00:00'), null], ['desligada', +em('2026-11-20T09:00:00'), +em('2026-11-20T09:30:00')]]);
+
+  await banco`delete from totens where id in ${banco([ok, ruim])}`;
+});

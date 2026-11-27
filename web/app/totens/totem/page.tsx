@@ -7,11 +7,12 @@ import { Button } from '@/components/ui/button';
 import { confirmar } from '@/components/ui/confirmar';
 import { Card, CardDescription, CardTitle, Erro } from '@/components/ui/card';
 import { Field, Input } from '@/components/ui/input';
+import { AlertasTotem, ConsumoTotem } from '@/components/consumo-totem';
 import { HorarioTotem } from '@/components/horario-totem';
 import { TomadaTotem } from '@/components/tomada-totem';
 import { api } from '@/lib/api';
 
-/** Página de UM totem: dados, tomada inteligente (ligar, desligar, reiniciar) e horário de funcionamento. Abre com ?id=. */
+/** Página de UM totem: dados, tomada inteligente (ligar, desligar, reiniciar), horário, consumo do dia e alertas. Abre com ?id=. */
 export default function PaginaDoTotem() {
   const [id, setId] = useState('');
   const [totem, setTotem] = useState<any>(null);
@@ -113,6 +114,9 @@ export default function PaginaDoTotem() {
       )}
 
       {totem && <TomadaTotem key={versao} totemId={id} tomadaId={totem.tomada_id} aoMudar={() => { setAviso('Tomada escolhida. Em até 1 minuto ela segue o horário deste totem.'); carregar(id); }} />}
+
+      {totem?.tomada_id && <ConsumoTotem totemId={id} />}
+      {totem && <AlertasTotem totemId={id} />}
 
       <HorarioTotem aberto={horario} totem={totem} aoFechar={() => setHorario(false)}
         aoSalvar={() => { setHorario(false); setAviso('Horário salvo. A tomada segue o novo horário em até 1 minuto.'); setVersao((v) => v + 1); carregar(id); }} />
