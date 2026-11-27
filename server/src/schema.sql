@@ -70,3 +70,40 @@ create table if not exists tomada_eventos (
 );
 create unique index if not exists tomada_eventos_unico on tomada_eventos (tomada_id, em, ligada);
 create index if not exists tomada_eventos_totem on tomada_eventos (totem_id, em);
+
+-- Monitor (a cada 2 min): mudanças de conexão/energia da tomada, base do relatório de tempo no ar.
+-- no_ar = tomada conectada e ligada.
+create table if not exists estado_eventos (
+  id bigserial primary key,
+  totem_id int not null references totens(id) on delete cascade,
+  em timestamptz not null,
+  online boolean not null,
+  ligada boolean,
+  no_ar boolean not null
+);
+create index if not exists estado_eventos_totem on estado_eventos (totem_id, em);
+
+-- Consumo lido a cada ciclo do monitor (W), guardado 90 dias: gráfico do dia e kWh do relatório
+create table if not exists consumo (
+  totem_id int not null references totens(id) on delete cascade,
+  em timestamptz not null,
+  potencia_w real not null,
+  primary key (totem_id, em)
+);
+
+-- Um alerta por incidente. aberto_em = quando o problema começou; avisado_em = último aviso que chegou no Telegram
+create table if not exists alertas (
+  id serial primary key,
+  totem_id int not null references totens(id) on delete cascade,
+  tipo text not null check (tipo in ('offline', 'desligada', 'sem_consumo')),
+  aberto_em timestamptz not null default now(),
+  fechado_em timestamptz,
+  avisado_em timestamptz
+);
+create index if not exists alertas_totem on alertas (totem_id, aberto_em);
+
+-- Ajustes do sistema (ex.: tuya_expira_em = 'AAAA-MM-DD')
+create table if not exists config (
+  chave text primary key,
+  valor jsonb not null
+);

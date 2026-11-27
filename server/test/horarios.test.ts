@@ -1,7 +1,7 @@
 // Regras de horário usadas pela tomada (temporizador e timers na nuvem) e pelos alertas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ligadaDesde, segundosAteLigar, timersDoHorario } from '../src/horarios.ts';
+import { faixaDoHorario, ligadaDesde, segundosAteLigar, timersDoHorario } from '../src/horarios.ts';
 
 const em = (s: string) => Date.parse(s + '-03:00');
 const so = (dia: number, lista: [string, string][]) => Array.from({ length: 7 }, (_, i) => (i === dia ? lista : []));
@@ -45,4 +45,12 @@ test('timersDoHorario: um timer por hora e ação, dias juntos, meia-noite e 24 
   // Intervalos sobrepostos não desligam no meio
   assert.deepEqual(timersDoHorario({ dias: so(1, [['08:00', '14:00'], ['12:00', '18:00']]), feriado: null }),
     [{ hora: '08:00', loops: '0100000', ligar: true }, { hora: '18:00', loops: '0100000', ligar: false }]);
+});
+
+test('faixaDoHorario: o período ligado de agora, para o alerta', () => {
+  assert.equal(faixaDoHorario(comercial, new Set(), em('2026-11-09T09:30:00')), '08:00–12:00');
+  assert.equal(faixaDoHorario(bar, new Set(), em('2026-11-10T01:00:00')), '22:00–02:00');
+  assert.equal(faixaDoHorario({ dias: so(1, [['08:00', '12:00'], ['12:00', '18:00']]), feriado: null }, new Set(), em('2026-11-09T10:00:00')), '08:00–18:00');
+  assert.equal(faixaDoHorario(null, new Set(), em('2026-11-09T09:30:00')), '24 h');
+  assert.equal(faixaDoHorario(comercial, new Set(), em('2026-11-09T13:00:00')), null); // fora do horário
 });

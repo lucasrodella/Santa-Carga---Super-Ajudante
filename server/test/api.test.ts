@@ -322,7 +322,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
 
 /** Tuya falsa com uma tomada: comandos, timers na nuvem e relay_status. */
 async function tuyaFalsa(t: any) {
-  const f = { ligada: false, potencia: 620, relay: 'power_on', comandos: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
+  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', comandos: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
   const tuya = createServer((rq, res) => {
     let corpo = '';
     rq.on('data', (c) => (corpo += c));
@@ -331,8 +331,9 @@ async function tuyaFalsa(t: any) {
       const u = new URL(rq.url!, 'http://x');
       if (u.pathname === '/v1.0/token') return ok({ access_token: 'tk', expire_time: 7200 });
       if (u.pathname === '/v1.0/iot-01/associated-users/devices') return ok({ devices: [{ id: 'tomada2', name: 'Tomada totem', category: 'cz', online: true }] });
+      if (u.pathname === '/v1.0/devices' && f.falhar) { res.statusCode = 500; return res.end('{}'); } // Tuya fora do ar
       if (u.pathname === '/v1.0/devices')
-        return ok({ devices: [{ id: 'tomada2', online: true, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }] }] });
+        return ok({ devices: [{ id: 'tomada2', online: f.online, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }] }] });
       if (u.pathname === '/v1.0/devices/tomada2/commands') {
         const c = Object.fromEntries(JSON.parse(corpo).commands.map((x: any) => [x.code, x.value]));
         f.comandos.push(c);
@@ -453,3 +454,118 @@ test('tomadas: temporizador de religar, timers na nuvem, reinício e retorno de 
   await req('DELETE', `/api/admin/totens/${id}`);
 });
 
+
+/** Telegram falso: guarda as mensagens; com `falhar` responde 500. */
+async function telegramFalso(t: any) {
+  const tg = { msgs: [] as string[], falhar: false };
+  const s = createServer((rq, res) => {
+    let corpo = '';
+    rq.on('data', (c) => (corpo += c));
+    rq.on('end', () => {
+      if (tg.falhar || rq.url !== '/bottoken-teste/sendMessage') { res.statusCode = 500; return res.end(JSON.stringify({ ok: false, description: 'Internal Server Error' })); }
+      const b = JSON.parse(corpo);
+      assert.deepEqual([b.chat_id, b.disable_web_page_preview], ['-100123', true]);
+      tg.msgs.push(b.text);
+      res.end(JSON.stringify({ ok: true, result: {} }));
+    });
+  });
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const chaves = ['TELEGRAM_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_URL', 'PAINEL_URL'];
+  const antes = Object.fromEntries(chaves.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { TELEGRAM_TOKEN: 'token-teste', TELEGRAM_CHAT_ID: '-100123', TELEGRAM_URL: `http://127.0.0.1:${(s.address() as any).port}`, PAINEL_URL: 'https://pc.ts.net' });
+  t.after(() => {
+    for (const [k, v] of Object.entries(antes)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    s.close();
+  });
+  return tg;
+}
+
+test('monitor: estado, consumo, alertas no Telegram, Tuya fora do ar e vencimento da conta', async (t) => {
+  const { f, banco } = await tuyaFalsa(t);
+  const tg = await telegramFalso(t);
+  // Banco de teste: só os totens deste teste têm tomada (sobras de outras rodadas dariam alertas a mais)
+  await banco`update totens set tomada_id = null where tomada_id is not null`;
+  await banco`delete from config where chave like 'tuya_%'`;
+  const { app, req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const { id } = (await req('POST', '/api/admin/totens', { nome: 'Churrascaria Guaíba' })).body;
+  const { id: semTomada } = (await req('POST', '/api/admin/totens', { nome: 'Sem tomada' })).body;
+  await req('PUT', `/api/admin/totens/${id}/tomada`, { tomada_id: 'tomada2' });
+  const T = Date.now(), M = 60_000;
+
+  // Sempre ligado e a tomada caiu: grava o problema na hora, avisa aos 10 min, uma vez só, e lembra a cada 2 h
+  f.online = false;
+  await app.monitorar(T);
+  assert.deepEqual((await banco`select problema from totens where id = ${id}`)[0].problema, 'offline');
+  assert.deepEqual(tg.msgs, []);
+  await app.monitorar(T + 10 * M);
+  assert.deepEqual(tg.msgs, ['⚠ Churrascaria Guaíba — tomada OFFLINE há 10 min\nDeveria estar ligada (24 h). Provável: sem energia ou sem Wi‑Fi no local.\nAbrir painel: https://pc.ts.net/totens/totem/?id=' + id]);
+  await app.monitorar(T + 11 * M);
+  assert.equal(tg.msgs.length, 1);
+  await app.monitorar(T + 131 * M);
+  assert.ok(tg.msgs.at(-1)!.startsWith('⏰ Continua: Churrascaria Guaíba — tomada OFFLINE há 131 min'), tg.msgs.at(-1));
+  // Voltou: ✅ com quanto tempo durou
+  Object.assign(f, { online: true, ligada: true, potencia: 620 });
+  await app.monitorar(T + 132 * M);
+  assert.ok(tg.msgs.at(-1)!.startsWith('✅ Churrascaria Guaíba voltou ao normal (problema durou 132 min)'), tg.msgs.at(-1));
+  // Eventos só quando muda; consumo a cada leitura com a tomada conectada
+  const eventos = await banco`select online, ligada, no_ar from estado_eventos where totem_id = ${id} order by em`;
+  assert.deepEqual(eventos.map((e) => [e.online, e.ligada, e.no_ar]), [[false, null, false], [true, true, true]]);
+  assert.deepEqual((await banco`select potencia_w from consumo where totem_id = ${id}`).map((c) => c.potencia_w), [62]);
+
+  // Telegram fora do ar: o alerta fica aberto sem aviso e a mensagem sai quando ele volta
+  f.online = false;
+  tg.falhar = true;
+  await app.monitorar(T + 140 * M);
+  await app.monitorar(T + 150 * M);
+  const [aberto] = await banco`select tipo, avisado_em from alertas where totem_id = ${id} and fechado_em is null`;
+  assert.deepEqual([aberto.tipo, aberto.avisado_em], ['offline', null]);
+  tg.falhar = false;
+  const n = tg.msgs.length;
+  await app.monitorar(T + 151 * M);
+  assert.equal(tg.msgs.length, n + 1);
+  assert.ok(tg.msgs.at(-1)!.startsWith('⚠ Churrascaria Guaíba — tomada OFFLINE há 11 min'), tg.msgs.at(-1));
+  f.online = true;
+  await app.monitorar(T + 152 * M);
+  assert.equal((await banco`select count(*)::int as n from alertas where totem_id = ${id} and fechado_em is null`)[0].n, 0);
+
+  // Tuya fora do ar: nenhum totem vira "offline"; um aviso só, depois de 3 leituras seguidas; e o aviso de volta
+  f.falhar = true;
+  const antesTuya = tg.msgs.length;
+  await app.monitorar(T + 160 * M);
+  await app.monitorar(T + 162 * M);
+  assert.equal(tg.msgs.length, antesTuya);
+  await app.monitorar(T + 164 * M);
+  await app.monitorar(T + 166 * M);
+  assert.deepEqual(tg.msgs.slice(antesTuya), ['⚠ A Tuya não está respondendo há 3 leituras seguidas. As tomadas continuam seguindo o horário gravado nelas, mas o painel e os alertas estão parados.']);
+  assert.equal((await banco`select problema from totens where id = ${id}`)[0].problema, null);
+  f.falhar = false;
+  await app.monitorar(T + 168 * M);
+  assert.equal(tg.msgs.at(-1), '✅ A Tuya voltou a responder.');
+
+  // Conta de desenvolvedor da Tuya vencendo: um aviso por dia nos últimos 15 dias
+  const Tv = T + 170 * M;
+  const dia = (ms: number) => new Date(ms - 3 * 36e5).toISOString().slice(0, 10);
+  const vence = dia(Tv + 10 * 864e5);
+  await banco`insert into config (chave, valor) values ('tuya_expira_em', ${banco.json(vence)})`;
+  const antesConta = tg.msgs.length;
+  await app.monitorar(Tv);
+  await app.monitorar(Tv);
+  await app.monitorar(Tv + 864e5);
+  assert.deepEqual(tg.msgs.slice(antesConta), [
+    `🔑 A conta de desenvolvedor da Tuya vence em 10 dias (${vence.split('-').reverse().join('/')}). Peça a extensão em platform.tuya.com.`,
+    `🔑 A conta de desenvolvedor da Tuya vence em 9 dias (${vence.split('-').reverse().join('/')}). Peça a extensão em platform.tuya.com.`,
+  ]);
+
+  // Totem sem tomada fica de fora; consumo com mais de 90 dias é apagado
+  assert.equal((await banco`select count(*)::int as n from estado_eventos where totem_id = ${semTomada}`)[0].n, 0);
+  assert.ok(!tg.msgs.some((m) => m.includes('Sem tomada')));
+  await banco`insert into consumo (totem_id, em, potencia_w) values (${id}, ${new Date(Tv - 91 * 864e5)}, 50)`;
+  await app.monitorar(Tv + 864e5 + M);
+  assert.equal((await banco`select count(*)::int as n from consumo where totem_id = ${id} and potencia_w = 50`)[0].n, 0);
+
+  await banco`delete from config where chave like 'tuya_%'`;
+  await req('DELETE', `/api/admin/totens/${id}`);
+  await req('DELETE', `/api/admin/totens/${semTomada}`);
+});

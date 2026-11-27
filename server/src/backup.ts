@@ -8,7 +8,7 @@ import { createGunzip, createGzip } from 'node:zlib';
 import type postgres from 'postgres';
 
 /** Na ordem em que podem ser restauradas (quem é citado vem antes de quem cita). Tabela nova entra aqui: o teste confere. */
-export const TABELAS = ['totens', 'administradores', 'tomada_eventos'];
+export const TABELAS = ['totens', 'administradores', 'tomada_eventos', 'estado_eventos', 'consumo', 'alertas', 'config'];
 /** Ficam de fora: a API baixa de novo sozinha. */
 export const SEM_COPIA = ['feriados', 'feriados_buscas'];
 

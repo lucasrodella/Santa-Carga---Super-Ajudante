@@ -6,7 +6,9 @@ import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { buscarFeriados, esquemaHorarios, ligada, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
+import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
+import { decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
+import { enviarTelegram, telegramConfigurado } from './telegram.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
 import { copiarBanco } from './backup.ts';
 
@@ -208,6 +210,103 @@ export async function criarApp() {
   const cicloHorarios = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => seguirHorarios().catch((e) => app.log.error({ err: e }, 'tomadas: ciclo do horário falhou')), 60_000);
   const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 5 * 60_000);
   app.addHook('onClose', async () => { clearInterval(cicloHorarios); clearInterval(cicloHistorico); });
+
+  // ---------- Monitor (a cada 2 min): estado e consumo das tomadas, alertas no Telegram ----------
+  /** Manda no Telegram. false = não configurado ou falhou: quem chamou tenta de novo no próximo ciclo (nada se perde). */
+  async function avisar(texto: string) {
+    if (!telegramConfigurado()) return false;
+    try {
+      await enviarTelegram(texto);
+      return true;
+    } catch (e: any) {
+      app.log.warn({ motivo: e.message }, 'telegram: aviso não enviado, tenta no próximo ciclo');
+      return false;
+    }
+  }
+  const painelUrl = () => process.env.PAINEL_URL || `http://127.0.0.1:${process.env.PORT ?? 2222}`;
+  const diaDe = (ms: number) => new Date(ms - 3 * 36e5).toISOString().slice(0, 10); // dia de Brasília (UTC-3, como horarios.ts)
+  const tuyaMonitor = { falhas: 0, avisada: false };
+  let monitorando = false;
+  async function monitorar(agora = Date.now()) {
+    if (!tuyaConfigurada() || monitorando) return;
+    monitorando = true;
+    try { await monitorarAgora(agora); } finally { monitorando = false; }
+  }
+
+  /** Aviso diário nos últimos 15 dias da conta de desenvolvedor da Tuya (config tuya_expira_em = 'AAAA-MM-DD'). */
+  async function avisarVencimentoTuya(agora: number) {
+    const [exp] = await sql`select valor from config where chave = 'tuya_expira_em'`;
+    if (typeof exp?.valor !== 'string') return;
+    const hoje = diaDe(agora);
+    const dias = Math.round((Date.parse(exp.valor) - Date.parse(hoje)) / 864e5);
+    if (dias > 15 || (await sql`select 1 from config where chave = 'tuya_aviso_em' and valor = ${sql.json(hoje)}`).length) return;
+    const data = exp.valor.split('-').reverse().join('/');
+    const quando = dias > 1 ? `vence em ${dias} dias (${data})` : dias === 1 ? `vence amanhã (${data})` : dias === 0 ? `vence hoje (${data})` : `venceu em ${data}`;
+    if (await avisar(`🔑 A conta de desenvolvedor da Tuya ${quando}. Peça a extensão em platform.tuya.com.`))
+      await sql`insert into config (chave, valor) values ('tuya_aviso_em', ${sql.json(hoje)}) on conflict (chave) do update set valor = excluded.valor`;
+  }
+
+  async function monitorarAgora(agora: number) {
+    const em = new Date(agora);
+    await avisarVencimentoTuya(agora);
+    await sql`delete from consumo where em < ${new Date(agora - 90 * 864e5)}`;
+    const totens = await sql`select id, nome, tomada_id, horarios, uf, cidade_ibge, limite_w, problema, problema_desde from totens where tomada_id is not null`;
+    if (!totens.length) return;
+    const estados = await estadosDas(totens.map((t) => t.tomada_id)).catch((e) => { app.log.warn({ motivo: e.message }, 'monitor: a Tuya não respondeu'); return null; });
+    if (!estados) {
+      // Sem a Tuya não dá para saber o estado de nenhum totem: nada de alerta "offline" para todos, só este aviso
+      if (++tuyaMonitor.falhas >= 3 && !tuyaMonitor.avisada)
+        tuyaMonitor.avisada = await avisar('⚠ A Tuya não está respondendo há 3 leituras seguidas. As tomadas continuam seguindo o horário gravado nelas, mas o painel e os alertas estão parados.');
+      return;
+    }
+    tuyaMonitor.falhas = 0;
+    if (tuyaMonitor.avisada) tuyaMonitor.avisada = !(await avisar('✅ A Tuya voltou a responder.'));
+
+    const ids = totens.map((t) => t.id);
+    const feriados = await feriadosProximos();
+    const ultimos = await sql`select distinct on (totem_id) totem_id, online, ligada, no_ar from estado_eventos where totem_id in ${sql(ids)} order by totem_id, em desc`;
+    const abertos = await sql`select id, totem_id, tipo, aberto_em, avisado_em from alertas where fechado_em is null and totem_id in ${sql(ids)}`;
+    for (const t of totens) {
+      // Tomada sem conexão: a Tuya devolve o último estado conhecido, que não vale como leitura
+      const e = estados.get(t.tomada_id);
+      const l = { online: !!e?.online, ligada: e?.online ? e.ligada : null, potencia_w: e?.online ? e.potencia_w : null };
+      const noAr = l.online && l.ligada === true;
+      const u = ultimos.find((x) => x.totem_id === t.id);
+      if (!u || u.online !== l.online || u.ligada !== l.ligada || u.no_ar !== noAr)
+        await sql`insert into estado_eventos (totem_id, em, online, ligada, no_ar) values (${t.id}, ${em}, ${l.online}, ${l.ligada}, ${noAr})`;
+      if (l.potencia_w !== null) await sql`insert into consumo (totem_id, em, potencia_w) values (${t.id}, ${em}, ${l.potencia_w}) on conflict do nothing`;
+
+      const problema = problemaDa(l, t.limite_w);
+      let desde: number | null = t.problema_desde ? +t.problema_desde : null;
+      if (problema !== t.problema) {
+        desde = problema ? agora : null;
+        await sql`update totens set problema = ${problema}, problema_desde = ${desde === null ? null : new Date(desde)} where id = ${t.id}`;
+      }
+      const h = t.horarios as Horarios | null, fer = feriadosDoTotem(t, feriados);
+      const a = abertos.find((x) => x.totem_id === t.id);
+      const acao = decidirAlerta({ problema, problemaDesde: desde, horarioDesde: ligadaDesde(h, fer, agora), aberto: a ? { tipo: a.tipo, avisadoEm: a.avisado_em ? +a.avisado_em : null } : null, agora });
+      if (!acao) continue;
+      const dados = { nome: t.nome, id: t.id, faixa: faixaDoHorario(h, fer, agora) ?? '', limite_w: t.limite_w };
+      const minutosDesde = (ms: number) => Math.round((agora - ms) / 60_000);
+      const fechar = (alertaId: number) => sql`update alertas set fechado_em = ${em} where id = ${alertaId}`;
+      if (acao === 'abrir') {
+        if (a) await fechar(a.id); // o problema mudou de tipo
+        const [novo] = await sql`insert into alertas (totem_id, tipo, aberto_em) values (${t.id}, ${problema}, ${new Date(desde!)}) returning id`;
+        if (await avisar(mensagem('abrir', dados, problema as Problema, minutosDesde(desde!), painelUrl()))) await sql`update alertas set avisado_em = ${em} where id = ${novo.id}`;
+      } else if (acao === 'lembrar') {
+        // O primeiro aviso não chegou (Telegram fora): manda o de abrir
+        if (await avisar(mensagem(a!.avisado_em ? 'lembrar' : 'abrir', dados, a!.tipo, minutosDesde(+a!.aberto_em), painelUrl()))) await sql`update alertas set avisado_em = ${em} where id = ${a!.id}`;
+      } else if (acao === 'fechar' && a!.avisado_em) {
+        // Só fecha depois que o ✅ chegou: com o Telegram fora, tenta no próximo ciclo
+        if (await avisar(mensagem('fechar', dados, a!.tipo, minutosDesde(+a!.aberto_em), painelUrl()))) await fechar(a!.id);
+      } else {
+        await fechar(a!.id); // fora do horário, ou voltou antes de o aviso chegar
+      }
+    }
+  }
+  app.decorate('monitorar', monitorar); // o teste chama na mão, com o relógio
+  const cicloMonitor = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => monitorar().catch((e) => app.log.error({ err: e }, 'monitor: ciclo falhou')), 2 * 60_000);
+  app.addHook('onClose', async () => clearInterval(cicloMonitor));
 
   await app.register(rateLimit, {
     global: false,

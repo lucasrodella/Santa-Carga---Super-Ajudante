@@ -58,6 +58,15 @@ export function ligadaDesde(h: Horarios | null, feriados: Set<string>, agora = D
   return agora - DIA;
 }
 
+const hhmm = (ms: number) => new Date(ms + FUSO_MS).toISOString().slice(11, 16);
+/** Período ligado de agora ('08:00–18:00'; '24 h' se não desliga). null = fora do horário. Vai no texto do alerta. */
+export function faixaDoHorario(h: Horarios | null, feriados: Set<string>, agora = Date.now()) {
+  const desde = ligadaDesde(h, feriados, agora);
+  if (desde === null) return null;
+  const seg = segundosAteDesligar(h, feriados, agora);
+  return seg === null ? '24 h' : `${hhmm(desde)}–${hhmm(agora + seg * 1000)}`;
+}
+
 export type Timer = { hora: string; loops: string; ligar: boolean };
 /** Timers semanais para a nuvem da Tuya: um por hora e ação, com os dias juntos em `loops` (índice 0 = domingo).
  *  Feriados ficam de fora: neles quem corrige é o ciclo do PC. */
