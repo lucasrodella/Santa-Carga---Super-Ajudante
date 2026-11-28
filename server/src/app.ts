@@ -1,7 +1,6 @@
 import Fastify, { LogController } from 'fastify';
 import fstatic from '@fastify/static';
 import rateLimit from '@fastify/rate-limit';
-import postgres from 'postgres';
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { existsSync, readFileSync } from 'node:fs';
@@ -11,6 +10,7 @@ import { decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts
 import { enviarTelegram, telegramConfigurado } from './telegram.ts';
 import { kwhDoPeriodo, resumoDoPeriodo } from './relatorio.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
+import { abrirBanco } from './banco.ts';
 import { copiarBanco } from './backup.ts';
 
 const FUSO = 'America/Sao_Paulo';
@@ -53,12 +53,7 @@ export async function criarApp() {
     throw new Error('Troque ADMIN_PASSWORD e SEGREDO no .env: os valores de exemplo não são aceitos.');
   const PAINEL_DIR = path.resolve(process.env.PAINEL_DIR ?? '../web/out');
 
-  const sql = postgres(process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5434/superajudante', {
-    onnotice: () => {}, // silencia "já existe, pulando" do schema
-  });
-  const [{ server_encoding }] = await sql`show server_encoding`;
-  if (server_encoding !== 'UTF8')
-    throw new Error(`O banco está em ${server_encoding}; precisa ser UTF8. Crie com: create database superajudante encoding 'UTF8' template template0`);
+  const sql = abrirBanco(process.env.BANCO ?? 'superajudante.sqlite');
   await sql.unsafe(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
 
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test', logController: new LogsEmPortugues() });
@@ -77,16 +72,16 @@ export async function criarApp() {
   async function atualizarFeriados(forcar = false) {
     const anoAtual = Number(new Date().toLocaleDateString('en-CA', { timeZone: FUSO }).slice(0, 4));
     for (const ano of [anoAtual, anoAtual + 1]) for (const tipo of ['nacional', 'estadual', 'municipal'] as const) {
-      const [feita] = forcar ? [] : await sql`select 1 from feriados_buscas where ano = ${ano} and tipo = ${tipo} and em > now() - interval '30 days'`;
+      const [feita] = forcar ? [] : await sql`select 1 from feriados_buscas where ano = ${ano} and tipo = ${tipo} and em > ${new Date(Date.now() - 30 * 864e5)}`;
       if (feita) continue;
       try {
         const lista = await buscarFeriados(tipo, ano);
         if (!lista.length) continue;
         await sql.begin(async (tx) => {
           await tx`delete from feriados where tipo = ${tipo} and data between ${`${ano}-01-01`} and ${`${ano}-12-31`}`;
-          for (let i = 0; i < lista.length; i += 5000) // em lotes: o Postgres aceita até 65535 valores por comando
-            await tx`insert into feriados ${tx(lista.slice(i, i + 5000).map((f) => ({ ...f, tipo })))} on conflict do nothing`;
-          await tx`insert into feriados_buscas (ano, tipo, em) values (${ano}, ${tipo}, now()) on conflict (ano, tipo) do update set em = now()`;
+          for (let i = 0; i < lista.length; i += 1000) // em lotes: o SQLite aceita até 32766 valores por comando
+            await tx`insert into feriados ${tx(lista.slice(i, i + 1000).map((f) => ({ ...f, tipo })))} on conflict do nothing`;
+          await tx`insert into feriados_buscas (ano, tipo, em) values (${ano}, ${tipo}, ${new Date()}) on conflict (ano, tipo) do update set em = excluded.em`;
         });
       } catch (e: any) {
         // Normal para o ano que vem enquanto a fonte não publica (404); tenta de novo no próximo ciclo
@@ -105,8 +100,9 @@ export async function criarApp() {
 
   // ---------- Tomadas inteligentes: seguem o horário de funcionamento do totem ----------
   /** Feriados de ontem a amanhã que valem para o totem (amanhã: o temporizador da tomada olha até 24 h à frente). */
-  const feriadosProximos = () => sql`select data::text as data, escopo from feriados
-    where data between (now() at time zone ${FUSO})::date - 1 and (now() at time zone ${FUSO})::date + 1`;
+  /** Dia de Brasília (UTC-3, como horarios.ts), deslocado `dias` dias: 'AAAA-MM-DD'. */
+  const diaBR = (dias = 0) => new Date(Date.now() - 3 * 36e5 + dias * 864e5).toISOString().slice(0, 10);
+  const feriadosProximos = () => sql`select data, escopo from feriados where data between ${diaBR(-1)} and ${diaBR(1)}`;
   const feriadosDoTotem = (t: { uf?: string | null; cidade_ibge?: number | null }, lista: { data: string; escopo: string }[]) =>
     new Set(lista.filter((f) => escoposDa(t).includes(f.escopo)).map((f) => f.data));
   // Cada totem guarda o que o sistema quer da tomada (tomada_pedido) e se o estado real já foi conferido.
@@ -129,7 +125,7 @@ export async function criarApp() {
       // O temporizador da própria tomada segue o horário mesmo sem internet: ligou dentro do horário, desliga no
       // fechamento; desligou, religa na próxima abertura (pelo painel no meio do expediente, não religa sozinha)
       await comandar(t.tomada_id, p.ligar, p.ligar ? (ligada(h, fer) ? segundosAteDesligar(h, fer) : null) : segundosAteLigar(h, fer));
-      if (!p.aceito_em) await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${t.id}, ${t.tomada_id}, now(), ${p.ligar}, ${p.origem}, ${p.quem}) on conflict do nothing`;
+      if (!p.aceito_em) await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${t.id}, ${t.tomada_id}, ${new Date()}, ${p.ligar}, ${p.origem}, ${p.quem}) on conflict do nothing`;
       p.aceito_em = Date.now();
     } catch (e: any) {
       if (e.statusCode === 503) throw e; // chaves da Tuya faltando no .env: não adianta tentar de novo
@@ -184,7 +180,7 @@ export async function criarApp() {
           await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem)
             select ${t.id}, ${t.tomada_id}, ${new Date(ev.em)}, ${ev.ligada}, 'tomada'
             where not exists (select 1 from tomada_eventos where tomada_id = ${t.tomada_id} and ligada = ${ev.ligada} and origem <> 'tomada'
-              and em between ${new Date(ev.em)}::timestamptz - interval '2 minutes' and ${new Date(ev.em)}::timestamptz + interval '2 minutes')
+              and em between ${new Date(ev.em - 120_000)} and ${new Date(ev.em + 120_000)})
             on conflict do nothing`;
       } catch (e: any) {
         app.log.warn({ totem: t.id, motivo: e.message }, 'tomada: não foi possível copiar o histórico');
@@ -195,7 +191,7 @@ export async function criarApp() {
   async function atualizarTimers(totemId: number, tomadaId: string, h: Horarios | null) {
     try {
       await gravarTimers(tomadaId, h);
-      await sql`update totens set timers_em = now(), timers_erro = null where id = ${totemId}`;
+      await sql`update totens set timers_em = ${new Date()}, timers_erro = null where id = ${totemId}`;
     } catch (e: any) {
       app.log.warn({ totem: totemId, motivo: e.message }, 'tomada: timers da nuvem não gravados');
       await sql`update totens set timers_erro = ${e.message} where id = ${totemId}`;
@@ -265,7 +261,7 @@ export async function criarApp() {
 
     const ids = totens.map((t) => t.id);
     const feriados = await feriadosProximos();
-    const ultimos = await sql`select distinct on (totem_id) totem_id, online, ligada, no_ar from estado_eventos where totem_id in ${sql(ids)} order by totem_id, em desc`;
+    const ultimos = await sql`select totem_id, online, ligada, no_ar, max(em) as em from estado_eventos where totem_id in ${sql(ids)} group by totem_id`;
     const abertos = await sql`select id, totem_id, tipo, aberto_em, avisado_em from alertas where fechado_em is null and totem_id in ${sql(ids)}`;
     for (const t of totens) {
       // Tomada sem conexão: a Tuya devolve o último estado conhecido, que não vale como leitura
@@ -376,8 +372,7 @@ export async function criarApp() {
     admin.get('/totens', async () => {
       const totens = await sql`select id, nome, local, horarios, uf, cidade, cidade_ibge, tomada_id, limite_w, problema, problema_desde
         from totens order by nome`;
-      const feriados = await sql`select data::text as data, escopo from feriados
-        where data between (now() at time zone ${FUSO})::date - 1 and (now() at time zone ${FUSO})::date`;
+      const feriados = await sql`select data, escopo from feriados where data between ${diaBR(-1)} and ${diaBR()}`;
       // Consumo das tomadas: uma chamada para todas
       const ids = totens.map((t) => t.tomada_id).filter(Boolean);
       let tomadas = new Map<string, EstadoTomada>();
@@ -405,7 +400,7 @@ export async function criarApp() {
     });
     admin.put('/totens/:id', { schema: { params: id, body: totem } }, async (req, reply) => {
       const b = req.body as { nome: string; local?: string; limite_w?: number };
-      const r = await sql`update totens set nome = ${b.nome.trim()}, local = ${b.local?.trim() || null}, limite_w = coalesce(${b.limite_w ?? null}::real, limite_w)
+      const r = await sql`update totens set nome = ${b.nome.trim()}, local = ${b.local?.trim() || null}, limite_w = coalesce(${b.limite_w ?? null}, limite_w)
         where id = ${(req.params as any).id} returning id`;
       return r.length ? { ok: true } : reply.code(404).send({ erro: 'Totem não encontrado' });
     });
@@ -496,7 +491,7 @@ export async function criarApp() {
       if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
       const quem = await quemPediu(req);
       await comandar(totem.tomada_id, false, 15); // sem conexão: o erro vai para o painel (não dá para reiniciar)
-      await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${totem.id}, ${totem.tomada_id}, now(), false, 'painel', ${quem}) on conflict do nothing`;
+      await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${totem.id}, ${totem.tomada_id}, ${new Date()}, false, 'painel', ${quem}) on conflict do nothing`;
       const p: Pedido = { ligar: true, origem: 'painel', quem, desde: Date.now() + 15_000, aceito_em: null };
       await sql`update totens set tomada_pedido = ${sql.json(p)}, tomada_conferida = false where id = ${totem.id}`;
       const r = setTimeout(async () => {
@@ -531,14 +526,15 @@ export async function criarApp() {
       const { mes } = req.query as { mes: string };
       const [ano, m] = mes.split('-').map(Number);
       const inicio = Date.parse(`${mes}-01T00:00:00-03:00`);
-      const fim = Math.min(Date.parse(`${m === 12 ? ano + 1 : ano}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01T00:00:00-03:00`), Date.now()); // mês corrente: até agora
+      const proximo = `${m === 12 ? ano + 1 : ano}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`;
+      const fim = Math.min(Date.parse(`${proximo}-01T00:00:00-03:00`), Date.now()); // mês corrente: até agora
       const [totens, antes, eventos, consumo, feriados] = await Promise.all([
         sql`select id, nome, horarios, uf, cidade_ibge from totens order by nome`,
         // O estado no começo do mês é o do último evento antes dele
-        sql`select distinct on (totem_id) totem_id, em, no_ar from estado_eventos where em < ${new Date(inicio)} order by totem_id, em desc`,
+        sql`select totem_id, max(em) as em, no_ar from estado_eventos where em < ${new Date(inicio)} group by totem_id`,
         sql`select totem_id, em, no_ar from estado_eventos where em >= ${new Date(inicio)} and em < ${new Date(fim)}`,
         sql`select totem_id, em, potencia_w from consumo where em >= ${new Date(inicio)} and em < ${new Date(fim)}`,
-        sql`select data::text as data, escopo from feriados where data >= ${mes + '-01'}::date and data < ${mes + '-01'}::date + interval '1 month'`,
+        sql`select data, escopo from feriados where data >= ${mes + '-01'} and data < ${proximo + '-01'}`,
       ]);
       const horas = (min: number) => Math.round(min / 6) / 10;
       return totens.map((t) => {
@@ -614,12 +610,12 @@ export async function criarApp() {
     // Próximos feriados que valem para um estado e uma cidade (o painel mostra para conferência)
     admin.get('/feriados', {
       schema: { querystring: { type: 'object', properties: { uf: { type: 'string', pattern: '^[A-Z]{2}$' }, ibge: { type: 'integer' } } } },
-    }, (req) => {
+    }, async (req) => {
       const q = req.query as { uf?: string; ibge?: number };
+      const lista = await sql`select data, nome, tipo from feriados where escopo in ${sql(escoposDa({ uf: q.uf, cidade_ibge: q.ibge }))} and data >= ${diaBR()}
+        order by data, case tipo when 'nacional' then 1 when 'estadual' then 2 else 3 end`;
       // Mesmo dia em mais de uma lista (ex.: 20/11 nacional e municipal): mostra uma vez, a de maior alcance
-      return sql`select distinct on (data) data::text as data, nome, tipo from feriados
-        where escopo = any(${escoposDa({ uf: q.uf, cidade_ibge: q.ibge })}::text[]) and data >= (now() at time zone ${FUSO})::date
-        order by data, array_position(array['nacional', 'estadual', 'municipal'], tipo) limit 20`;
+      return lista.filter((f, i) => i === 0 || lista[i - 1].data !== f.data).slice(0, 20);
     });
 
     // Administradores (quem entra no painel). A senha nunca sai da API.

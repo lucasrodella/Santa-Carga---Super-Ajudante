@@ -15,7 +15,10 @@ credentials*.json
 service-account*.json
 
 # Banco local e arquivos enviados (vídeos/imagens dos anunciantes)
-server/.pgdata/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 server/uploads/
 uploads/
 uploads-teste/

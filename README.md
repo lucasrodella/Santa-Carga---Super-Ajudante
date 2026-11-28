@@ -3,7 +3,7 @@
 Sistema da Santa Carga Presidente Prudente. Liga e desliga os totens no horário das lojas pelas tomadas inteligentes, avisa no Telegram quando um totem cai e mostra quanto tempo cada um ficou no ar e quanto gastou de energia.
 
 ```
-server/   API em Fastify (Node 26 + TypeScript) + PostgreSQL embutido. Também serve o painel pronto.
+server/   API em Fastify (Node 26 + TypeScript) + SQLite (um arquivo só). Também serve o painel pronto.
 web/      Painel em Next.js (vira site estático em web/out)
 ```
 
@@ -39,7 +39,6 @@ copy .env.example .env                        # e preencha (veja abaixo)
 
 Tudo está explicado em `server/.env.example`. O `.env` nunca vai para o git. Pontos importantes:
 
-- `DB_PORTA` tem que ser a mesma porta do `DATABASE_URL` (padrão 5434).
 - `ADMIN_PASSWORD` e `SEGREDO`: troque os dois.
 
 ### Primeiro login e administradores
@@ -48,17 +47,18 @@ O login `ADMIN_USER` / `ADMIN_PASSWORD` do `.env` só serve para o primeiro aces
 
 ### Banco no Google Drive
 
-Os dados ficam em `PGDATA_DIR`, dentro do Google Drive, para não se perderem se o PC der problema.
+O banco é um arquivo só, `superajudante.sqlite`, no caminho do `BANCO`, dentro do Google Drive. Assim os dados não se perdem se o PC der problema. O arquivo é criado sozinho na primeira vez que o servidor abre.
 
 - No Drive, marque a pasta **BANCO DADOS - SISTEMA** como **Disponível off-line**.
-- **Nunca** rode o sistema em dois PCs ao mesmo tempo apontando para a mesma pasta: o banco estraga.
-- Todo dia o servidor grava uma cópia em `BACKUP_DIR` (pasta `copias`, 7 arquivos, um por dia da semana). Para restaurar num banco vazio, com o servidor ligado, em outro terminal dentro de `server/`:
+- **Nunca** rode o sistema em dois PCs ao mesmo tempo apontando para o mesmo arquivo.
+- Todo dia o servidor grava uma cópia em `BACKUP_DIR` (pasta `copias`): `superajudante-0.sqlite` … `superajudante-6.sqlite`, uma por dia da semana (0 = domingo).
+- **Para restaurar:** feche o servidor, renomeie ou apague o `superajudante.sqlite` estragado e, dentro de `server/`, rode:
 
   ```bash
-  npm run restaurar -- "H:\Meu Drive\Santa Carga - Presidente Prudente\BANCO DADOS - SISTEMA\copias\superajudante-3.json.gz"
+  npm run restaurar -- "H:\Meu Drive\Santa Carga - Presidente Prudente\BANCO DADOS - SISTEMA\copias\superajudante-3.sqlite"
   ```
 
-  O número é o dia da semana (0 = domingo … 6 = sábado).
+  A restauração se recusa a escrever por cima de um banco com dados.
 
 ## Abrir e fechar
 
@@ -68,11 +68,11 @@ Na raiz do projeto:
 npm start
 ```
 
-O painel fica em http://127.0.0.1:2222. Para fechar, use **Ctrl+C** nessa janela: assim o banco desliga direito. Fechar a janela no X também funciona, porque o banco se recupera sozinho ao abrir, mas o Ctrl+C é o jeito certo.
+O painel fica em http://127.0.0.1:2222. Para fechar, use **Ctrl+C** nessa janela (ou feche a janela): o banco fecha junto. Se o Google Drive ainda não abriu, o servidor espera a pasta do banco aparecer.
 
 Outros comandos da raiz:
 - `npm run build`: refaz o painel depois de mexer em `web/`.
-- `npm test`: testa a API no banco `superajudante_teste`, nunca no principal.
+- `npm test`: testa a API num banco temporário criado só para o teste, nunca no principal.
 
 ## Tomadas (Tuya / Smart Life)
 

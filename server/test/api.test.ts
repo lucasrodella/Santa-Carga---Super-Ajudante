@@ -1,4 +1,4 @@
-// Fluxo completo contra o banco de TESTE (superajudante_teste), nunca o principal.
+// Fluxo completo contra um banco de TESTE novo a cada rodada (arquivo temporário), nunca o principal.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync } from 'node:fs';
@@ -9,11 +9,8 @@ import path from 'node:path';
 process.env.NODE_ENV = 'test';
 process.env.ADMIN_PASSWORD ??= 'senha-teste';
 process.env.SEGREDO ??= 'segredo-teste';
-process.env.DATABASE_URL = (process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5434/superajudante').replace(/\/[^/]+$/, '/superajudante_teste');
-if (process.env.DB_EMBUTIDO === '1') {
-  const parar = await (await import('../src/db-dev.ts')).iniciarBancoDev();
-  if (parar) after(parar);
-}
+process.env.BANCO = path.join(mkdtempSync(path.join(tmpdir(), 'superajudante-teste-')), 'teste.sqlite');
+const { abrirBanco } = await import('../src/banco.ts');
 const { criarApp } = await import('../src/app.ts');
 // shortcut: o Node no Windows às vezes aborta ao sair ("UV_HANDLE_CLOSING ... async.c") com testes já aprovados;
 // uma pausa curta no fim evita. Tirar quando atualizar o Node e o teste passar sem ela (ver Bug 18 do Visulora).
@@ -56,8 +53,7 @@ test('login e cadastro de totens', async (t) => {
 
 test('administradores: o primeiro cadastrado desativa a senha do .env', async (t) => {
   const { req } = await abrir(t);
-  const { default: postgres } = await import('postgres');
-  const sql = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+    const sql = abrirBanco(process.env.BANCO!);
   // O banco de teste começa e termina sem administradores (os outros testes entram pela senha do .env)
   const limpar = () => sql`delete from administradores`;
   await limpar();
@@ -116,37 +112,33 @@ test('horário de funcionamento: dias, madrugada e feriado', async () => {
 });
 
 test('cópia de segurança: grava, restaura num banco vazio e continua os ids', async (t) => {
-  const { default: postgres } = await import('postgres');
-  const { copiarBanco, restaurarBanco, TABELAS, SEM_COPIA } = await import('../src/backup.ts');
-  const { readFileSync } = await import('node:fs');
-  const origem = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
-  const outroBanco = (nome: string) => process.env.DATABASE_URL!.replace(/\/[^/]+$/, '/' + nome);
-  const adm = postgres(outroBanco('postgres'), { onnotice: () => {}, max: 1 });
-  await adm.unsafe('drop database if exists superajudante_restauro');
-  await adm.unsafe("create database superajudante_restauro encoding 'UTF8' template template0");
-  const destino = postgres(outroBanco('superajudante_restauro'), { onnotice: () => {} });
-  t.after(async () => { await origem.end(); await destino.end(); await adm.unsafe('drop database if exists superajudante_restauro'); await adm.end(); });
-
-  // Tabela nova sem entrar na cópia (ou na lista das que ficam de fora) reprova aqui
-  const todas = (await origem`select table_name as t from information_schema.tables where table_schema = 'public'`).map((r) => r.t).sort();
-  assert.deepEqual(todas, [...TABELAS, ...SEM_COPIA].sort());
-  const [totem] = await origem`insert into totens (nome) values ('Totem da cópia') returning id`;
-  await origem`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem) values (${totem.id}, 'copia1', now(), true, 'painel')`;
-
+  await abrir(t); // cria as tabelas
+  const { copiarBanco, restaurarBanco, TABELAS, SEM_DADOS } = await import('../src/backup.ts');
+  const origem = abrirBanco(process.env.BANCO!);
   const pasta = mkdtempSync(path.join(tmpdir(), 'superajudante-copia-'));
+  const destino = path.join(pasta, 'restaurado.sqlite');
+  let copiaAberta: any;
+  t.after(async () => { await origem.end(); await copiaAberta?.end(); });
+
+  // Tabela nova sem entrar em TABELAS (ou em SEM_DADOS) reprova aqui
+  const todas = (await origem`select name from sqlite_master where type = 'table'`).map((r) => r.name).sort();
+  assert.deepEqual(todas, [...TABELAS, ...SEM_DADOS].sort());
+  const [totem] = await origem`insert into totens (nome, horarios) values ('Totem da cópia', ${origem.json({ dias: [], feriado: null })}) returning id`;
+  await origem`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem) values (${totem.id}, 'copia1', ${new Date()}, true, 'painel')`;
+
   const arquivo = await copiarBanco(origem, pasta);
   assert.ok(arquivo && existsSync(arquivo));
   assert.equal(await copiarBanco(origem, pasta), null); // a de hoje já existe: não repete
 
-  await destino.unsafe(readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8'));
-  await restaurarBanco(destino, arquivo!);
-  const resumo = (sql: any) => Promise.all(TABELAS.map(async (tb) => (await sql`select count(*)::int as n, md5(coalesce(string_agg(to_jsonb(x)::text, ',' order by to_jsonb(x)::text), '')) as h from ${sql(tb)} x`)[0]));
-  assert.deepEqual(await resumo(destino), await resumo(origem)); // mesmas linhas, com os mesmos valores
+  await restaurarBanco(arquivo!, destino);
+  copiaAberta = abrirBanco(destino);
+  const tudo = (sql: any) => Promise.all(TABELAS.map((tb) => sql`select * from ${sql(tb)} order by rowid`));
+  assert.deepEqual(await tudo(copiaAberta), await tudo(origem)); // mesmas linhas, com os mesmos valores (e tipos)
   // O próximo id continua depois do maior restaurado
-  const [{ maior }] = await destino`select max(id)::int as maior from totens`;
-  const [{ id }] = await destino`insert into totens (nome) values ('Restaurado') returning id`;
+  const [{ maior }] = await copiaAberta`select max(id) as maior from totens`;
+  const [{ id }] = await copiaAberta`insert into totens (nome) values ('Restaurado') returning id`;
   assert.equal(id, maior + 1);
-  await assert.rejects(restaurarBanco(destino, arquivo!), /já tem dados/); // nunca por cima de dados
+  await assert.rejects(restaurarBanco(arquivo!, destino), /já tem dados/); // nunca por cima de dados
   await origem`delete from tomada_eventos where tomada_id = 'copia1'`;
   await origem`delete from totens where id = ${totem.id}`;
 });
@@ -206,8 +198,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   delete process.env.TUYA_ID;
   delete process.env.TUYA_SEGREDO;
   // A tomada falsa tem sempre o mesmo id: sem limpar, sobras de rodadas anteriores atrapalham (evento de ~30 min atrás conta como já copiado)
-  const { default: postgres } = await import('postgres');
-  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+    const banco = abrirBanco(process.env.BANCO!);
   await banco`delete from tomada_eventos where tomada_id = 'tomada1'`;
   await banco`update totens set tomada_id = null where tomada_id = 'tomada1'`; // rodada interrompida
   await banco.end();
@@ -274,8 +265,8 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   // A Tuya aceitou, mas a tomada não obedeceu (Wi-Fi ruim): o sistema confere e manda de novo, sem repetir no histórico
   const aguardando = async () => (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.aguardando;
   const envelhecer = async () => { // finge que o comando foi aceito há mais de 45 s
-    const b = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
-    await b`update totens set tomada_pedido = jsonb_set(tomada_pedido, '{aceito_em}', to_jsonb(1)) where id = ${tela.id}`;
+    const b = abrirBanco(process.env.BANCO!);
+    await b`update totens set tomada_pedido = json_set(tomada_pedido, '$.aceito_em', 1) where id = ${tela.id}`;
     await b.end();
   };
   ignora = true;
@@ -360,8 +351,7 @@ async function tuyaFalsa(t: any) {
   await new Promise<void>((r) => tuya.listen(0, '127.0.0.1', r));
   const antes = { TUYA_ID: process.env.TUYA_ID, TUYA_SEGREDO: process.env.TUYA_SEGREDO, TUYA_URL: process.env.TUYA_URL };
   Object.assign(process.env, { TUYA_ID: 'id-teste', TUYA_SEGREDO: 'segredo-teste', TUYA_URL: `http://127.0.0.1:${(tuya.address() as any).port}` });
-  const { default: postgres } = await import('postgres');
-  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+    const banco = abrirBanco(process.env.BANCO!);
   await banco`delete from tomada_eventos where tomada_id = 'tomada2'`;
   await banco`update totens set tomada_id = null where tomada_id = 'tomada2'`; // rodada interrompida
   t.after(async () => {
@@ -434,7 +424,7 @@ test('tomadas: temporizador de religar, timers na nuvem, reinício e retorno de 
   assert.deepEqual(f.comandos.slice(n), [{ switch_1: false, countdown_1: 15 }]);
   await app.seguirHorarios();
   assert.equal(f.comandos.length, n + 1);
-  await banco`update totens set tomada_pedido = jsonb_set(tomada_pedido, '{desde}', to_jsonb(1)) where id = ${id}`; // os 15 s passaram
+  await banco`update totens set tomada_pedido = json_set(tomada_pedido, '$.desde', 1) where id = ${id}`; // os 15 s passaram
   await app.seguirHorarios();
   assert.deepEqual(f.comandos.slice(n + 1), [{ switch_1: true, countdown_1: 0 }]);
   const eventos = (await req('GET', `/api/admin/totens/${id}/tomada`)).body.eventos.slice(0, 2).map((e: any) => [e.origem, e.ligada, e.quem]);
@@ -528,7 +518,7 @@ test('monitor: estado, consumo, alertas no Telegram, Tuya fora do ar e venciment
   assert.ok(tg.msgs.at(-1)!.startsWith('⚠ Churrascaria Guaíba — tomada OFFLINE há 11 min'), tg.msgs.at(-1));
   f.online = true;
   await app.monitorar(T + 152 * M);
-  assert.equal((await banco`select count(*)::int as n from alertas where totem_id = ${id} and fechado_em is null`)[0].n, 0);
+  assert.equal((await banco`select count(*) as n from alertas where totem_id = ${id} and fechado_em is null`)[0].n, 0);
 
   // Tuya fora do ar: nenhum totem vira "offline"; um aviso só, depois de 3 leituras seguidas; e o aviso de volta
   f.falhar = true;
@@ -559,11 +549,11 @@ test('monitor: estado, consumo, alertas no Telegram, Tuya fora do ar e venciment
   ]);
 
   // Totem sem tomada fica de fora; consumo com mais de 90 dias é apagado
-  assert.equal((await banco`select count(*)::int as n from estado_eventos where totem_id = ${semTomada}`)[0].n, 0);
+  assert.equal((await banco`select count(*) as n from estado_eventos where totem_id = ${semTomada}`)[0].n, 0);
   assert.ok(!tg.msgs.some((m) => m.includes('Sem tomada')));
   await banco`insert into consumo (totem_id, em, potencia_w) values (${id}, ${new Date(Tv - 91 * 864e5)}, 50)`;
   await app.monitorar(Tv + 864e5 + M);
-  assert.equal((await banco`select count(*)::int as n from consumo where totem_id = ${id} and potencia_w = 50`)[0].n, 0);
+  assert.equal((await banco`select count(*) as n from consumo where totem_id = ${id} and potencia_w = 50`)[0].n, 0);
 
   await banco`delete from config where chave like 'tuya_%'`;
   await req('DELETE', `/api/admin/totens/${id}`);
@@ -574,8 +564,7 @@ test('relatório do mês: % no ar no horário, horas e kWh por totem', async (t)
   const { app, req: r } = await abrir(t);
   const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
   const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
-  const { default: postgres } = await import('postgres');
-  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+    const banco = abrirBanco(process.env.BANCO!);
   t.after(() => banco.end());
   const { id } = (await req('POST', '/api/admin/totens', { nome: 'Totem do relatório' })).body;
   // Segundas, 08:00–12:00; nos outros dias fechado. Mês já fechado (outubro): o mês corrente só conta até agora
@@ -601,8 +590,7 @@ test('principal: resumo dos totens, consumo do dia e alertas recentes', async (t
   const { req: r } = await abrir(t);
   const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
   const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
-  const { default: postgres } = await import('postgres');
-  const banco = postgres(process.env.DATABASE_URL!, { onnotice: () => {} });
+    const banco = abrirBanco(process.env.BANCO!);
   t.after(() => banco.end());
 
   const antes = (await req('GET', '/api/admin/resumo')).body;
@@ -610,7 +598,7 @@ test('principal: resumo dos totens, consumo do dia e alertas recentes', async (t
   const ok = (await req('POST', '/api/admin/totens', { nome: 'Totem resumo ok' })).body.id;
   const ruim = (await req('POST', '/api/admin/totens', { nome: 'Totem resumo offline' })).body.id;
   await banco`update totens set tomada_id = 'tomada-resumo-ok' where id = ${ok}`;
-  await banco`update totens set tomada_id = 'tomada-resumo-ruim', problema = 'offline', problema_desde = now() where id = ${ruim}`;
+  await banco`update totens set tomada_id = 'tomada-resumo-ruim', problema = 'offline', problema_desde = ${new Date()} where id = ${ruim}`;
   // 600 W: uma leitura vale 2 min (até a próxima), a última até agora, no máximo 5 min → 7 min ≈ 0,07 kWh
   const agora = Date.now();
   await banco`insert into consumo (totem_id, em, potencia_w) values (${ok}, ${new Date(agora - 10 * 60_000)}, 600), (${ok}, ${new Date(agora - 8 * 60_000)}, 600)`;
