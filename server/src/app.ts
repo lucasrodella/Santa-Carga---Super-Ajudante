@@ -112,7 +112,33 @@ export async function criarApp() {
   // Na virada do horário o novo estado vira o pedido. Ligar ou desligar pelo painel não mexe em tomada_alvo: vale até a próxima virada.
   type Pedido = { ligar: boolean; origem: 'horario' | 'painel'; quem: string | null; desde: number; aceito_em: number | null };
   let seguindo = false; // um ciclo lento (tomadas sem resposta) não pode se sobrepor ao seguinte e mandar comando em dobro
-  let ciclos = 0;
+
+  // Última leitura de cada tomada. O monitor lê todas a cada 2 min; o painel e o ciclo do horário usam essa leitura em
+  // vez de chamar a Tuya de novo (a conta da Tuya tem quota mensal de chamadas). Depois de um comando, a leitura é descartada.
+  const LEITURA_VALE = 3 * 60_000;
+  const leituras = new Map<string, { em: number; estado: EstadoTomada }>();
+  async function lerEstados(ids: string[]) {
+    const mapa = await estadosDas(ids);
+    for (const [id, estado] of mapa) leituras.set(id, { em: Date.now(), estado });
+    return mapa;
+  }
+  /** Estado lido nos últimos 3 min de cada tomada, ou null se falta alguma. */
+  function leituraRecente(ids: string[]) {
+    const mapa = new Map<string, EstadoTomada>();
+    for (const id of ids) {
+      const l = leituras.get(id);
+      if (!l || Date.now() - l.em > LEITURA_VALE) return null;
+      mapa.set(id, l.estado);
+    }
+    return mapa;
+  }
+  async function estadoDe(id: string) {
+    const lida = leituraRecente([id])?.get(id);
+    if (lida) return lida;
+    const estado = await estadoDa(id);
+    leituras.set(id, { em: Date.now(), estado });
+    return estado;
+  }
   async function seguirHorarios() {
     if (!tuyaConfigurada() || seguindo) return;
     seguindo = true;
@@ -121,6 +147,7 @@ export async function criarApp() {
   /** Manda o pedido para a tomada. O histórico registra a primeira vez que a Tuya aceita; recusou (offline), tenta no próximo ciclo. */
   async function enviarPedido(t: { id: number; tomada_id: string; horarios: unknown }, p: Pedido, fer: Set<string>) {
     const h = t.horarios as Horarios | null;
+    leituras.delete(t.tomada_id);
     try {
       // O temporizador da própria tomada segue o horário mesmo sem internet: ligou dentro do horário, desliga no
       // fechamento; desligou, religa na próxima abertura (pelo painel no meio do expediente, não religa sozinha)
@@ -147,11 +174,12 @@ export async function criarApp() {
       t.tomada_conferida = false;
       t.recemEnviado = true;
     }
-    // Confere o estado real. Tudo conferido: olha só a cada 5 ciclos (economiza chamadas da Tuya), o bastante para notar a tomada que caiu
+    // Confere o estado real. Tudo conferido: usa a leitura do monitor (a cada 2 min), o bastante para notar a tomada que caiu
     const comPedido = totens.filter((t) => t.tomada_pedido);
-    if (!comPedido.length || (comPedido.every((t) => t.tomada_conferida) && ciclos++ % 5)) return;
-    const estados = await estadosDas(comPedido.map((t) => t.tomada_id)).catch(() => null);
-    if (!estados) return; // Tuya fora do ar: confere no próximo ciclo
+    if (!comPedido.length) return;
+    const ids = comPedido.map((t) => t.tomada_id);
+    const estados = comPedido.every((t) => t.tomada_conferida) ? leituraRecente(ids) : await lerEstados(ids).catch(() => null);
+    if (!estados) return; // Tuya fora do ar (ou o monitor ainda não leu): confere no próximo ciclo
     for (const t of comPedido) {
       const e = estados.get(t.tomada_id), p = t.tomada_pedido as Pedido;
       if (p.desde > Date.now()) continue; // reinício: a tomada religa sozinha em 15 s; antes disso não é estado errado
@@ -176,7 +204,7 @@ export async function criarApp() {
     if (!tuyaConfigurada()) return;
     for (const t of await sql`select id, tomada_id from totens where tomada_id is not null`) {
       try {
-        for (const ev of await eventosDa(t.tomada_id, Date.now() - 3600_000))
+        for (const ev of await eventosDa(t.tomada_id, Date.now() - 2 * 3600_000)) // roda de hora em hora: 2 h cobre um ciclo atrasado
           await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem)
             select ${t.id}, ${t.tomada_id}, ${new Date(ev.em)}, ${ev.ligada}, 'tomada'
             where not exists (select 1 from tomada_eventos where tomada_id = ${t.tomada_id} and ligada = ${ev.ligada} and origem <> 'tomada'
@@ -205,7 +233,7 @@ export async function criarApp() {
   app.decorate('seguirHorarios', seguirHorarios); // o teste chama na mão
   app.decorate('copiarHistoricoTomadas', copiarHistoricoTomadas);
   const cicloHorarios = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => seguirHorarios().catch((e) => app.log.error({ err: e }, 'tomadas: ciclo do horário falhou')), 60_000);
-  const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 5 * 60_000);
+  const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 60 * 60_000);
   app.addHook('onClose', async () => { clearInterval(cicloHorarios); clearInterval(cicloHistorico); });
 
   // ---------- Monitor (a cada 2 min): estado e consumo das tomadas, alertas no Telegram ----------
@@ -249,7 +277,7 @@ export async function criarApp() {
     await sql`delete from consumo where em < ${new Date(agora - 90 * 864e5)}`;
     const totens = await sql`select id, nome, tomada_id, horarios, uf, cidade_ibge, limite_w, problema, problema_desde from totens where tomada_id is not null`;
     if (!totens.length) return;
-    const estados = await estadosDas(totens.map((t) => t.tomada_id)).catch((e) => { app.log.warn({ motivo: e.message }, 'monitor: a Tuya não respondeu'); return null; });
+    const estados = await lerEstados(totens.map((t) => t.tomada_id)).catch((e) => { app.log.warn({ motivo: e.message }, 'monitor: a Tuya não respondeu'); return null; });
     if (!estados) {
       // Sem a Tuya não dá para saber o estado de nenhum totem: nada de alerta "offline" para todos, só este aviso
       if (++tuyaMonitor.falhas >= 3 && !tuyaMonitor.avisada)
@@ -359,15 +387,6 @@ export async function criarApp() {
       (req as any).adminId = adminId;
     });
     const id = { type: 'object', properties: { id: { type: 'integer' } } };
-    // Estado das tomadas na lista: a Tuya leva 0,3 a 0,7 s, então a lista sai com o último lido e atualiza por trás
-    // (a página pede de novo a cada 30 s). Só espera a Tuya na 1ª vez, quando muda a lista de tomadas ou o lido ficou velho
-    let tomadasLidas = { em: 0, ids: '', mapa: new Map<string, EstadoTomada>() };
-    let lendoTomadas: Promise<void> | null = null;
-    const lerTomadas = (ids: string[]) => (lendoTomadas ??= estadosDas(ids)
-      .then((mapa) => { tomadasLidas = { em: Date.now(), ids: ids.join(), mapa }; })
-      .catch(() => {}) // sem resposta da Tuya, a lista sai sem o consumo (não trava o painel)
-      .finally(() => { lendoTomadas = null; }));
-
     // Totens
     admin.get('/totens', async () => {
       const totens = await sql`select id, nome, local, horarios, uf, cidade, cidade_ibge, tomada_id, limite_w, problema, problema_desde
@@ -376,12 +395,8 @@ export async function criarApp() {
       // Consumo das tomadas: uma chamada para todas
       const ids = totens.map((t) => t.tomada_id).filter(Boolean);
       let tomadas = new Map<string, EstadoTomada>();
-      if (ids.length && tuyaConfigurada()) {
-        const idade = Date.now() - tomadasLidas.em;
-        if (tomadasLidas.ids !== ids.join() || idade > 10 * 60_000) await lerTomadas(ids);
-        else if (idade > 20_000) lerTomadas(ids);
-        if (Date.now() - tomadasLidas.em < 10 * 60_000) tomadas = tomadasLidas.mapa;
-      }
+      // Sem resposta da Tuya, a lista sai sem o consumo (não trava o painel)
+      if (ids.length && tuyaConfigurada()) tomadas = leituraRecente(ids) ?? await lerEstados(ids).catch(() => new Map());
       return totens.map((t) => ({
         ...t,
         tomada: tomadas.get(t.tomada_id) ?? null,
@@ -464,7 +479,7 @@ export async function criarApp() {
       if (!totem.tomada_id) return { tomada_id: null };
       const eventos = await sql`select em, ligada, origem, quem from tomada_eventos where totem_id = ${totem.id} order by em desc limit 100`; // 10 páginas de 10 no painel; os mais antigos somem
       // Sem resposta da Tuya o histórico ainda aparece; o estado vem como erro
-      const estado = await estadoDa(totem.tomada_id).then((e) => ({ ...e, erro: null }), (e: Error) => ({ online: false, ligada: null, potencia_w: null, tensao_v: null, retorno: null, erro: e.message }));
+      const estado = await estadoDe(totem.tomada_id).then((e) => ({ ...e, erro: null }), (e: Error) => ({ online: false, ligada: null, potencia_w: null, tensao_v: null, retorno: null, erro: e.message }));
       // Pedido ainda não conferido na tomada: o painel mostra que o sistema está de olho
       const p = totem.tomada_pedido as Pedido | null;
       const aguardando = p && !totem.tomada_conferida ? { ligar: p.ligar, desde: new Date(p.desde).toISOString() } : null;
@@ -490,6 +505,7 @@ export async function criarApp() {
       const [totem] = await sql`select id, tomada_id from totens where id = ${(req.params as any).id}`;
       if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
       const quem = await quemPediu(req);
+      leituras.delete(totem.tomada_id);
       await comandar(totem.tomada_id, false, 15); // sem conexão: o erro vai para o painel (não dá para reiniciar)
       await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${totem.id}, ${totem.tomada_id}, ${new Date()}, false, 'painel', ${quem}) on conflict do nothing`;
       const p: Pedido = { ligar: true, origem: 'painel', quem, desde: Date.now() + 15_000, aceito_em: null };
@@ -515,7 +531,8 @@ export async function criarApp() {
     }, async (req, reply) => {
       const [totem] = await sql`select tomada_id from totens where id = ${(req.params as any).id}`;
       if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
-      await definirRetorno(totem.tomada_id, (req.body as { valor: 'power_on' | 'power_off' | 'last' }).valor);
+      leituras.delete(totem.tomada_id);
+      await definirRetorno(totem.tomada_id,(req.body as { valor: 'power_on' | 'power_off' | 'last' }).valor);
       return { ok: true };
     });
 

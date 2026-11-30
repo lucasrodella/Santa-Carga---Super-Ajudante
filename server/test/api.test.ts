@@ -166,7 +166,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
 
   // Tuya falsa: uma tomada e uma fechadura na conta; a fechadura nunca aparece para o painel
   const comandos: any[] = [];
-  let ligadaAgora = false, offline = false, ignora = false, logs: any[] = []; // ignora: a Tuya aceita, mas a tomada não obedece
+  let ligadaAgora = false, offline = false, ignora = false, logs: any[] = [], leituras = 0; // ignora: a Tuya aceita, mas a tomada não obedece
   const tuya = createServer((rq, res) => {
     let corpo = '';
     rq.on('data', (c) => (corpo += c));
@@ -178,7 +178,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
       if (rq.headers.access_token !== 'tk') return res.end(JSON.stringify({ success: false, code: 1010, msg: 'token invalid' }));
       if (u.pathname === '/v1.0/iot-01/associated-users/devices')
         return ok({ devices: [{ id: 'tomada1', name: 'Tomada loja', category: 'cz', online: true }, { id: 'fechadura1', name: 'Porta', category: 'ms', online: true }] });
-      if (u.pathname === '/v1.0/devices')
+      if (u.pathname === '/v1.0/devices' && ++leituras)
         return ok({ devices: u.searchParams.get('device_ids')!.split(',').filter((id) => id === 'tomada1').map((id) => ({ id, online: !offline,
           status: [{ code: 'switch_1', value: ligadaAgora }, { code: 'cur_power', value: 123 }, { code: 'cur_voltage', value: 1270 }] })) });
       if (u.pathname === '/v1.0/devices/tomada1/commands') {
@@ -260,6 +260,12 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   ligadaAgora = true;
   assert.equal((await req('GET', '/api/admin/totens')).body.find((x: any) => x.id === tela.id).tomada.ligada, false);
   ligadaAgora = false;
+  // Quota da Tuya: o monitor lê as tomadas e o painel (lista e página do totem) usa essa leitura, sem chamar de novo
+  await app.monitorar();
+  const lidas = leituras;
+  for (let i = 0; i < 3; i++) { await req('GET', '/api/admin/totens'); await req('GET', `/api/admin/totens/${tela.id}/tomada`); }
+  assert.equal(leituras, lidas);
+  assert.equal((await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.ligada, false);
   assert.deepEqual(info.eventos.map((e: any) => [e.origem, e.ligada, e.quem]), [['painel', false, 'admin'], ['horario', true, null], ['horario', false, null], ['horario', true, null], ['tomada', true, null]]);
 
   // A Tuya aceitou, mas a tomada não obedeceu (Wi-Fi ruim): o sistema confere e manda de novo, sem repetir no histórico
@@ -283,7 +289,10 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   assert.equal(await aguardando(), null); // conferida
   // Loja sem energia: a tomada some e volta desligada; o sistema liga de novo quando ela volta
   offline = true;
-  for (let i = 0; i < 5; i++) await app.seguirHorarios(); // tudo conferido: olha a cada 5 ciclos
+  await app.seguirHorarios(); // tudo conferido: não chama a Tuya, espera a leitura do monitor
+  assert.equal(await aguardando(), null);
+  await app.monitorar();
+  await app.seguirHorarios();
   assert.equal((await aguardando()).ligar, true);
   ligadaAgora = false;
   offline = false;
