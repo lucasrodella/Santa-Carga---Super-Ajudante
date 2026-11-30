@@ -99,7 +99,7 @@ export default function Totens() {
       <Card className="overflow-hidden p-0 sm:p-0">
         <div className="flex items-center justify-between border-b border-border px-5 py-4 sm:px-6">
           <CardTitle>Totens</CardTitle>
-          <span className="text-xs text-muted-foreground">Atualiza a cada 30 s</span>
+          <span className="text-xs text-muted-foreground">Tomadas lidas a cada 2 min</span>
         </div>
         {!carregou ? null : !lista.length ? (
           <Vazio icone={<MonitorPlay />} titulo={totens.length ? 'Nenhum totem neste filtro' : 'Nenhum totem cadastrado'}>
