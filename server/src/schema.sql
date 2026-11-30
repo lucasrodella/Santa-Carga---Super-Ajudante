@@ -72,7 +72,7 @@ create table if not exists tomada_eventos (
 create unique index if not exists tomada_eventos_unico on tomada_eventos (tomada_id, em, ligada);
 create index if not exists tomada_eventos_totem on tomada_eventos (totem_id, em);
 
--- Monitor (a cada 2 min): mudanças de conexão/energia da tomada, base do relatório de tempo no ar.
+-- Monitor (a cada 3 min): mudanças de conexão/energia da tomada, base do relatório de tempo no ar.
 -- no_ar = tomada conectada e ligada.
 create table if not exists estado_eventos (
   id integer primary key,

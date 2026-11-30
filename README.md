@@ -16,7 +16,7 @@ O sistema roda no PC do escritório. Os celulares entram pela **Tailscale**, sem
    - o servidor confere a cada minuto e manda ligar ou desligar;
    - o horário fica gravado na nuvem da Tuya, então funciona com o PC desligado;
    - a própria tomada guarda um temporizador até a próxima virada, então funciona até sem internet na loja.
-3. A cada 2 minutos o servidor lê estado e consumo de cada tomada. Dentro do horário, avisa no Telegram:
+3. A cada 3 minutos o servidor lê estado e consumo de cada tomada. Dentro do horário, avisa no Telegram:
    - tomada **sem conexão** há 10 min;
    - **energia desligada** há 5 min;
    - **TV sem consumo** (abaixo do limite em W do totem) há 10 min.
@@ -82,7 +82,7 @@ Outros comandos da raiz:
    - crie um projeto Cloud no data center **Western America**, com os serviços IoT Core, Authorization Token Management e Smart Home Basic Service;
    - na aba Devices → **Link App Account**, ligue a conta do Smart Life;
    - copie o Access ID e o Access Secret para `TUYA_ID` e `TUYA_SEGREDO`.
-4. A conta de teste da Tuya tem quota mensal de chamadas (US$ 0,20, umas 54 mil chamadas). O sistema gasta pouco: o monitor lê todas as tomadas numa chamada a cada 2 min, o painel usa essa leitura e o histórico de cada tomada é copiado de hora em hora. Com 4 tomadas são umas 26 mil chamadas por mês. O uso aparece em platform.tuya.com → Cloud → Resource Pack.
+4. A conta de teste da Tuya tem quota mensal de chamadas (US$ 0,20, umas 54 mil chamadas). O sistema gasta pouco: o monitor lê todas as tomadas numa chamada a cada 3 min, o painel usa essa leitura e o histórico de cada tomada é copiado a cada 15 min. Com 4 tomadas são umas 27 mil chamadas por mês (uns US$ 0,10). O uso aparece em platform.tuya.com → Cloud → Resource Pack.
 5. A conta de desenvolvedor da Tuya vence de tempos em tempos. Em **Configurações**, anote a data de vencimento: o Telegram avisa todo dia nos últimos 15 dias. Para estender, peça em platform.tuya.com.
 
 ## Alertas no Telegram

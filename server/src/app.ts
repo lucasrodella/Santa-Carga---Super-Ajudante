@@ -113,16 +113,16 @@ export async function criarApp() {
   type Pedido = { ligar: boolean; origem: 'horario' | 'painel'; quem: string | null; desde: number; aceito_em: number | null };
   let seguindo = false; // um ciclo lento (tomadas sem resposta) não pode se sobrepor ao seguinte e mandar comando em dobro
 
-  // Última leitura de cada tomada. O monitor lê todas a cada 2 min; o painel e o ciclo do horário usam essa leitura em
+  // Última leitura de cada tomada. O monitor lê todas a cada 3 min; o painel e o ciclo do horário usam essa leitura em
   // vez de chamar a Tuya de novo (a conta da Tuya tem quota mensal de chamadas). Depois de um comando, a leitura é descartada.
-  const LEITURA_VALE = 3 * 60_000;
+  const LEITURA_VALE = 4 * 60_000; // monitor a cada 3 min + folga
   const leituras = new Map<string, { em: number; estado: EstadoTomada }>();
   async function lerEstados(ids: string[]) {
     const mapa = await estadosDas(ids);
     for (const [id, estado] of mapa) leituras.set(id, { em: Date.now(), estado });
     return mapa;
   }
-  /** Estado lido nos últimos 3 min de cada tomada, ou null se falta alguma. */
+  /** Estado lido nos últimos 4 min de cada tomada, ou null se falta alguma. */
   function leituraRecente(ids: string[]) {
     const mapa = new Map<string, EstadoTomada>();
     for (const id of ids) {
@@ -174,7 +174,7 @@ export async function criarApp() {
       t.tomada_conferida = false;
       t.recemEnviado = true;
     }
-    // Confere o estado real. Tudo conferido: usa a leitura do monitor (a cada 2 min), o bastante para notar a tomada que caiu
+    // Confere o estado real. Tudo conferido: usa a leitura do monitor (a cada 3 min), o bastante para notar a tomada que caiu
     const comPedido = totens.filter((t) => t.tomada_pedido);
     if (!comPedido.length) return;
     const ids = comPedido.map((t) => t.tomada_id);
@@ -204,7 +204,7 @@ export async function criarApp() {
     if (!tuyaConfigurada()) return;
     for (const t of await sql`select id, tomada_id from totens where tomada_id is not null`) {
       try {
-        for (const ev of await eventosDa(t.tomada_id, Date.now() - 2 * 3600_000)) // roda de hora em hora: 2 h cobre um ciclo atrasado
+        for (const ev of await eventosDa(t.tomada_id, Date.now() - 3600_000)) // roda a cada 15 min: 1 h cobre ciclos atrasados
           await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem)
             select ${t.id}, ${t.tomada_id}, ${new Date(ev.em)}, ${ev.ligada}, 'tomada'
             where not exists (select 1 from tomada_eventos where tomada_id = ${t.tomada_id} and ligada = ${ev.ligada} and origem <> 'tomada'
@@ -233,10 +233,10 @@ export async function criarApp() {
   app.decorate('seguirHorarios', seguirHorarios); // o teste chama na mão
   app.decorate('copiarHistoricoTomadas', copiarHistoricoTomadas);
   const cicloHorarios = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => seguirHorarios().catch((e) => app.log.error({ err: e }, 'tomadas: ciclo do horário falhou')), 60_000);
-  const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 60 * 60_000);
+  const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 15 * 60_000);
   app.addHook('onClose', async () => { clearInterval(cicloHorarios); clearInterval(cicloHistorico); });
 
-  // ---------- Monitor (a cada 2 min): estado e consumo das tomadas, alertas no Telegram ----------
+  // ---------- Monitor (a cada 3 min): estado e consumo das tomadas, alertas no Telegram ----------
   /** Manda no Telegram. false = não configurado ou falhou: quem chamou tenta de novo no próximo ciclo (nada se perde). */
   async function avisar(texto: string) {
     if (!telegramConfigurado()) return false;
@@ -330,7 +330,7 @@ export async function criarApp() {
     }
   }
   app.decorate('monitorar', monitorar); // o teste chama na mão, com o relógio
-  const cicloMonitor = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => monitorar().catch((e) => app.log.error({ err: e }, 'monitor: ciclo falhou')), 2 * 60_000);
+  const cicloMonitor = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => monitorar().catch((e) => app.log.error({ err: e }, 'monitor: ciclo falhou')), 3 * 60_000);
   app.addHook('onClose', async () => clearInterval(cicloMonitor));
 
   await app.register(rateLimit, {

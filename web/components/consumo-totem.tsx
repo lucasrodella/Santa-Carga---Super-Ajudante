@@ -10,7 +10,7 @@ const hojeBR = () => new Date(Date.now() - 3 * 36e5).toISOString().slice(0, 10);
 const somarDia = (dia: string, n: number) => new Date(Date.parse(dia + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const hora = (s: string) => new Date(s).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', minute: '2-digit' });
 
-/** Consumo do dia (W, leitura a cada 2 min com o sistema ligado), com setas para os outros dias. */
+/** Consumo do dia (W, leitura a cada 3 min com o sistema ligado), com setas para os outros dias. */
 export function ConsumoTotem({ totemId }: { totemId: string }) {
   const [dia, setDia] = useState(hojeBR);
   const [leituras, setLeituras] = useState<{ em: string; potencia_w: number }[] | null>(null);
@@ -35,7 +35,7 @@ export function ConsumoTotem({ totemId }: { totemId: string }) {
         <div className="min-w-0">
           <CardTitle>Consumo</CardTitle>
           <CardDescription className="num mt-0.5">
-            {leituras?.length ? `Média ${media.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} W · ${(wh / 36e8).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kWh` : 'Leitura a cada 2 minutos'}
+            {leituras?.length ? `Média ${media.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} W · ${(wh / 36e8).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} kWh` : 'Leitura a cada 3 minutos'}
           </CardDescription>
         </div>
         <div className="ml-auto flex items-center gap-1">

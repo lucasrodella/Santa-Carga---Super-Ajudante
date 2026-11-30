@@ -84,7 +84,7 @@ export default function Principal() {
         <Card className="overflow-hidden p-0 sm:p-0">
           <div className="flex items-center justify-between border-b border-border px-5 py-4 sm:px-6">
             <CardTitle>Totens</CardTitle>
-            <span className="text-xs text-muted-foreground">Tomadas lidas a cada 2 min</span>
+            <span className="text-xs text-muted-foreground">Tomadas lidas a cada 3 min</span>
           </div>
           {!lista.length ? (
             <Vazio icone={<MonitorPlay />} titulo="Nenhum totem cadastrado">Cadastre em Totens e escolha a tomada inteligente de cada um.</Vazio>
