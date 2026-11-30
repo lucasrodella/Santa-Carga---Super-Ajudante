@@ -97,10 +97,10 @@ Outros comandos da raiz:
 2. Num terminal do PC:
 
    ```bash
-   tailscale serve --bg 2222
+   tailscale serve --bg --http=2222 http://127.0.0.1:2222
    ```
 
-   Ele mostra o endereço `https://<pc>.<tailnet>.ts.net`. Ponha esse endereço em `PAINEL_URL` no `.env`, para os alertas do Telegram abrirem o totem certo.
+   Basta uma vez: fica gravado na Tailscale e volta sozinho quando o PC liga. O painel fica em `http://<pc>.<tailnet>.ts.net:2222` (neste PC: http://lucaspc.banded-sargas.ts.net:2222). Ponha esse endereço em `PAINEL_URL` no `.env`, para os alertas do Telegram abrirem o totem certo. Para desfazer: `tailscale serve --http=2222 off`.
 3. Nos celulares dos sócios, instale o app **Tailscale**, entre na mesma conta e abra o endereço no navegador.
 
 O servidor só escuta no próprio PC (`127.0.0.1`). Quem leva o painel aos celulares é a Tailscale, e só para quem está na rede de vocês.
