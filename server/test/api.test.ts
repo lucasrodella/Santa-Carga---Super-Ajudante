@@ -311,6 +311,21 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   const eventos = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.slice(0, 4).map((e: any) => [e.origem, e.ligada]);
   assert.deepEqual(eventos, [['painel', false], ['painel', true], ['painel', true], ['painel', false]]); // a volta da falta de energia aparece
 
+  // PC desligado na virada (há 2 h): a contagem regressiva da tomada desligou na hora certa. Ao abrir, o servidor copia
+  // o histórico do tempo parado (o desligar entra como do horário) e não grava outro desligar na hora em que abriu
+  const hm = (ms: number) => new Date(ms - 3 * 3600_000).toISOString().slice(11, 16); // hora de Brasília
+  const virada = Math.floor(Date.now() / 60_000) * 60_000 - 2 * 3600_000;
+  const bd = abrirBanco(process.env.BANCO!);
+  await bd`delete from tomada_eventos where tomada_id = 'tomada1'`;
+  await bd`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem) values (${tela.id}, 'tomada1', ${new Date(virada - 3 * 3600_000)}, true, 'horario')`;
+  await bd`update totens set tomada_alvo = true, horarios = ${bd.json({ dias: semana([[hm(virada - 3 * 3600_000), hm(virada)]]), feriado: null })} where id = ${tela.id}`;
+  await bd.end();
+  logs = [{ code: 'switch_1', value: 'false', event_time: virada + 2000 }];
+  await app.copiarHistoricoTomadas(true);
+  await app.seguirHorarios();
+  const parado = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.map((e: any) => [e.origem, e.ligada, Date.parse(e.em)]);
+  assert.deepEqual(parado, [['horario', false, virada + 2000], ['horario', true, virada - 3 * 3600_000]]);
+
   // Uma tomada, um totem
   const outra = await parear('Outra');
   assert.equal((await req('PUT', `/api/admin/totens/${outra.id}/tomada`, { tomada_id: 'tomada1' })).status, 409);

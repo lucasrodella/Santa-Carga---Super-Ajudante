@@ -142,7 +142,7 @@ export async function criarApp() {
   async function seguirHorarios() {
     if (!tuyaConfigurada() || seguindo) return;
     seguindo = true;
-    try { await seguirHorariosAgora(); } finally { seguindo = false; }
+    try { await historicoAoAbrir; await seguirHorariosAgora(); } finally { seguindo = false; }
   }
   /** Manda o pedido para a tomada. O histórico registra a primeira vez que a Tuya aceita; recusou (offline), tenta no próximo ciclo. */
   async function enviarPedido(t: { id: number; tomada_id: string; horarios: unknown }, p: Pedido, fer: Set<string>) {
@@ -152,7 +152,11 @@ export async function criarApp() {
       // O temporizador da própria tomada segue o horário mesmo sem internet: ligou dentro do horário, desliga no
       // fechamento; desligou, religa na próxima abertura (pelo painel no meio do expediente, não religa sozinha)
       await comandar(t.tomada_id, p.ligar, p.ligar ? (ligada(h, fer) ? segundosAteDesligar(h, fer) : null) : segundosAteLigar(h, fer));
-      if (!p.aceito_em) await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${t.id}, ${t.tomada_id}, ${new Date()}, ${p.ligar}, ${p.origem}, ${p.quem}) on conflict do nothing`;
+      // Virada perdida com o PC desligado: se o histórico copiado da Tuya já mostra a tomada nesse estado (o temporizador
+      // dela virou na hora certa), não grava de novo na hora em que o servidor abriu
+      const [ultimo] = p.origem === 'horario' ? await sql`select ligada from tomada_eventos where tomada_id = ${t.tomada_id} order by em desc limit 1` : [];
+      if (!p.aceito_em && (!ultimo || Boolean(ultimo.ligada) !== p.ligar))
+        await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${t.id}, ${t.tomada_id}, ${new Date()}, ${p.ligar}, ${p.origem}, ${p.quem}) on conflict do nothing`;
       p.aceito_em = Date.now();
     } catch (e: any) {
       if (e.statusCode === 503) throw e; // chaves da Tuya faltando no .env: não adianta tentar de novo
@@ -199,14 +203,21 @@ export async function criarApp() {
   }
   // Copia o histórico da Tuya (botão da tomada, app, temporizador). O que o próprio sistema mandou já está gravado:
   // o mesmo liga/desliga até 2 min antes ou depois do nosso comando (o temporizador da tomada desliga na hora exata,
-  // o ciclo do horário alguns segundos depois) é o mesmo evento, não entra de novo.
-  async function copiarHistoricoTomadas() {
+  // o ciclo do horário alguns segundos depois) é o mesmo evento, não entra de novo. A virada feita pela própria tomada
+  // (temporizador ou timer da nuvem, com o PC desligado) entra como do horário.
+  // `abrindo`: o servidor acabou de abrir; copia desde 1 h antes do último evento gravado (até 7 dias), o tempo parado.
+  async function copiarHistoricoTomadas(abrindo = false) {
     if (!tuyaConfigurada()) return;
-    for (const t of await sql`select id, tomada_id from totens where tomada_id is not null`) {
+    const feriados = await feriadosProximos();
+    for (const t of await sql`select id, tomada_id, horarios, uf, cidade_ibge from totens where tomada_id is not null`) {
       try {
-        for (const ev of await eventosDa(t.tomada_id, Date.now() - 3600_000)) // roda a cada 15 min: 1 h cobre ciclos atrasados
+        const [ultimo] = abrindo ? await sql`select max(em) as em from tomada_eventos where tomada_id = ${t.tomada_id}` : [];
+        const desde = ultimo?.em ? Math.max(Date.now() - 7 * 86400_000, new Date(ultimo.em).getTime() - 3600_000) : Date.now() - 3600_000; // a cada 15 min: 1 h cobre ciclos atrasados
+        const h = t.horarios as Horarios | null, fer = feriadosDoTotem(t, feriados);
+        for (const ev of await eventosDa(t.tomada_id, desde))
           await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem)
-            select ${t.id}, ${t.tomada_id}, ${new Date(ev.em)}, ${ev.ligada}, 'tomada'
+            select ${t.id}, ${t.tomada_id}, ${new Date(ev.em)}, ${ev.ligada},
+              ${h && ligada(h, fer, ev.em) === ev.ligada && ligada(h, fer, ev.em - 60_000) !== ev.ligada ? 'horario' : 'tomada'}
             where not exists (select 1 from tomada_eventos where tomada_id = ${t.tomada_id} and ligada = ${ev.ligada} and origem <> 'tomada'
               and em between ${new Date(ev.em - 120_000)} and ${new Date(ev.em + 120_000)})
             on conflict do nothing`;
@@ -232,6 +243,9 @@ export async function criarApp() {
   app.addHook('onClose', async () => { for (const r of reinicios) clearTimeout(r); });
   app.decorate('seguirHorarios', seguirHorarios); // o teste chama na mão
   app.decorate('copiarHistoricoTomadas', copiarHistoricoTomadas);
+  // Antes do primeiro ciclo do horário: copia o que a tomada fez enquanto o servidor esteve fechado
+  const historicoAoAbrir = process.env.NODE_ENV === 'test' ? undefined
+    : copiarHistoricoTomadas(true).catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico ao abrir falhou'));
   const cicloHorarios = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => seguirHorarios().catch((e) => app.log.error({ err: e }, 'tomadas: ciclo do horário falhou')), 60_000);
   const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 15 * 60_000);
   app.addHook('onClose', async () => { clearInterval(cicloHorarios); clearInterval(cicloHistorico); });
