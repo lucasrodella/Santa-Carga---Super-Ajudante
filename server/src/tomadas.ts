@@ -96,7 +96,8 @@ const ALIAS = 'superajudante'; // só os timers com este nome são do sistema; o
 /** Troca os timers semanais da tomada na nuvem da Tuya pelos do horário (valem com o PC desligado). */
 export async function gravarTimers(id: string, h: Horarios | null) {
   const r = await chamar('GET', `/v2.0/cloud/timer/device/${id}`);
-  // shortcut: formato da lista e nome do id ainda não conferidos numa tomada real (Task 10); aceita as duas formas
+  // Numa tomada real (30/11/2026) vem uma lista com timer_id; aceita também { list } por garantia.
+  // Esses timers não aparecem no Agendamento do app Smart Life, mas valem na nuvem da Tuya.
   const antigos = (Array.isArray(r) ? r : r?.list ?? []).filter((x: any) => x.alias_name === ALIAS).map((x: any) => x.timer_id ?? x.id);
   if (antigos.length) await chamar('DELETE', `/v2.0/cloud/timer/device/${id}/batch?timer_ids=${antigos.join(',')}`);
   for (const t of timersDoHorario(h))
