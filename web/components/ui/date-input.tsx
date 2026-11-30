@@ -15,7 +15,7 @@ const lerValor = (v: string) => {
 const formatar = (v: string) => lerValor(v)?.toLocaleDateString('pt-BR') ?? '';
 /** Texto digitado (só números, a máscara põe as barras) → AAAA-MM-DD; '' se apagou tudo; null se ainda incompleta ou inválida. */
 export function lerDigitado(t: string) {
-  const n = t.replace(/D/g, '').slice(0, 8);
+  const n = t.replace(/\D/g, '').slice(0, 8);
   if (!n) return '';
   if (n.length < 8) return null;
   const d = +n.slice(0, 2), m = +n.slice(2, 4), a = +n.slice(4);
@@ -45,7 +45,7 @@ export function DateInput({ value, onChange, name, required, className, 'aria-la
   React.useEffect(() => setTexto(formatar(value ?? '')), [value]);
   const mudar = (v: string) => { onChange({ target: { value: v } }); setAberto(false); };
   function digitar(t: string) {
-    const n = t.replace(/D/g, '').slice(0, 8);
+    const n = t.replace(/\D/g, '').slice(0, 8);
     setTexto([n.slice(0, 2), n.slice(2, 4), n.slice(4)].filter(Boolean).join('/'));
     const v = lerDigitado(n);
     if (v !== null && v !== value) onChange({ target: { value: v } });
