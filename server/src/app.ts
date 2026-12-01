@@ -208,10 +208,12 @@ export async function criarApp() {
   // o ciclo do horário alguns segundos depois) é o mesmo evento, não entra de novo. A virada feita pela própria tomada
   // (temporizador ou timer da nuvem, com o PC desligado) entra como do horário.
   // `abrindo`: o servidor acabou de abrir; copia desde 1 h antes do último evento gravado (até 7 dias), o tempo parado.
-  async function copiarHistoricoTomadas(abrindo = false) {
+  // `so`: só essas tomadas (o monitor viu que mudaram)
+  async function copiarHistoricoTomadas(abrindo = false, so?: string[]) {
     if (!tuyaConfigurada()) return;
     const feriados = await feriadosProximos();
     for (const t of await sql`select id, tomada_id, horarios, uf, cidade_ibge from totens where tomada_id is not null`) {
+      if (so && !so.includes(t.tomada_id)) continue;
       try {
         const [ultimo] = abrindo ? await sql`select max(em) as em from tomada_eventos where tomada_id = ${t.tomada_id}` : [];
         // a cada 15 min: 1 h cobre ciclos atrasados. Abrindo com a tomada ainda sem nenhum evento: as últimas 24 h
@@ -269,6 +271,7 @@ export async function criarApp() {
   const diaDe = (ms: number) => new Date(ms - 3 * 36e5).toISOString().slice(0, 10); // dia de Brasília (UTC-3, como horarios.ts)
   const tuyaMonitor = { falhas: 0, avisada: false };
   let monitorando = false;
+  const copiadoNoMonitor = new Map<string, string>(); // tomada → estado@último evento já procurado no histórico
   async function monitorar(agora = Date.now()) {
     if (!tuyaConfigurada() || monitorando) return;
     monitorando = true;
@@ -303,6 +306,19 @@ export async function criarApp() {
     }
     tuyaMonitor.falhas = 0;
     if (tuyaMonitor.avisada) tuyaMonitor.avisada = !(await avisar('✅ A Tuya voltou a responder.'));
+
+    // Ligada ou desligada fora do sistema (app Smart Life, automação, botão): o estado lido não bate com o último do
+    // histórico. Copia o histórico dessa tomada agora, sem esperar a cópia de 15 min; uma vez por mudança (quota da Tuya)
+    const ultimosEv = await sql`select tomada_id, ligada, max(em) as em from tomada_eventos where tomada_id in ${sql(totens.map((t) => t.tomada_id))} group by tomada_id`;
+    const mudaram = totens.filter((t) => {
+      const e = estados.get(t.tomada_id), u = ultimosEv.find((x) => x.tomada_id === t.tomada_id);
+      if (!e?.online || (u && Boolean(u.ligada) === e.ligada)) return false;
+      const marca = `${e.ligada}@${u?.em}`;
+      if (copiadoNoMonitor.get(t.tomada_id) === marca) return false;
+      copiadoNoMonitor.set(t.tomada_id, marca);
+      return true;
+    }).map((t) => t.tomada_id);
+    if (mudaram.length) await copiarHistoricoTomadas(false, mudaram);
 
     const ids = totens.map((t) => t.id);
     const feriados = await feriadosProximos();

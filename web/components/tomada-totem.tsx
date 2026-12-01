@@ -190,7 +190,7 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
 
           <div>
             <h3 className="m-0 text-[13px] font-semibold">Histórico de liga e desliga</h3>
-            <p className="m-0 mb-2 mt-0.5 text-xs text-muted-foreground">O que for feito no botão da tomada ou no app Smart Life aparece aqui em até 15 minutos.</p>
+            <p className="m-0 mb-2 mt-0.5 text-xs text-muted-foreground">O que for feito no botão da tomada ou no app Smart Life (na mão ou por automação) aparece aqui em até 3 minutos.</p>
             {!info.eventos?.length ? (
               <p className="m-0 text-[13px] text-muted-foreground">Nada ainda.</p>
             ) : (

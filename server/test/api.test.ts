@@ -166,7 +166,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
 
   // Tuya falsa: uma tomada e uma fechadura na conta; a fechadura nunca aparece para o painel
   const comandos: any[] = [];
-  let ligadaAgora = false, offline = false, ignora = false, logs: any[] = [], leituras = 0; // ignora: a Tuya aceita, mas a tomada não obedece
+  let ligadaAgora = false, offline = false, ignora = false, logs: any[] = [], leituras = 0, pedidosDeLog = 0; // ignora: a Tuya aceita, mas a tomada não obedece
   const tuya = createServer((rq, res) => {
     let corpo = '';
     rq.on('data', (c) => (corpo += c));
@@ -188,7 +188,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
         if (!ignora) ligadaAgora = commands[0].value;
         return ok(true);
       }
-      if (u.pathname === '/v2.0/cloud/thing/tomada1/logs') return ok({ logs: logs.filter((l) => l.event_time >= Number(u.searchParams.get('start_time'))) });
+      if (u.pathname === '/v2.0/cloud/thing/tomada1/logs' && ++pedidosDeLog) return ok({ logs: logs.filter((l) => l.event_time >= Number(u.searchParams.get('start_time'))) });
       res.statusCode = 404;
       res.end('{}');
     });
@@ -349,6 +349,17 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   await app.seguirHorarios();
   const semHistorico = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.map((e: any) => [e.origem, e.ligada, Date.parse(e.em)]);
   assert.deepEqual(semHistorico, [['horario', true, virada + 1000]]);
+
+  // Desligou pelo app Smart Life: o monitor (a cada 3 min) vê o estado diferente do histórico e copia na hora, sem
+  // esperar a cópia de 15 min. Na leitura seguinte, sem mudança, não pede o histórico de novo (quota da Tuya)
+  ligadaAgora = false;
+  logs = [{ code: 'switch_1', value: 'false', event_time: Date.now() - 60_000 }, { code: 'switch_1', value: 'true', event_time: virada + 1000 }];
+  const pedidosAntes = pedidosDeLog;
+  await app.monitorar();
+  await app.monitorar();
+  assert.equal(pedidosDeLog, pedidosAntes + 1);
+  const peloApp = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.map((e: any) => [e.origem, e.ligada]);
+  assert.deepEqual(peloApp, [['tomada', false], ['horario', true]]);
 
   // Uma tomada, um totem
   const outra = await parear('Outra');

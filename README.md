@@ -82,7 +82,7 @@ Outros comandos da raiz:
    - crie um projeto Cloud no data center **Western America**, com os serviços IoT Core, Authorization Token Management e Smart Home Basic Service;
    - na aba Devices → **Link App Account**, ligue a conta do Smart Life;
    - copie o Access ID e o Access Secret para `TUYA_ID` e `TUYA_SEGREDO`.
-4. A conta de teste da Tuya tem quota mensal de chamadas (US$ 0,20, umas 54 mil chamadas). O sistema gasta pouco: o monitor lê todas as tomadas numa chamada a cada 3 min, o painel usa essa leitura e o histórico de cada tomada é copiado a cada 15 min. Com 4 tomadas são umas 27 mil chamadas por mês (uns US$ 0,10). O uso aparece em platform.tuya.com → Cloud → Resource Pack.
+4. A conta de teste da Tuya tem quota mensal de chamadas (US$ 0,20, umas 54 mil chamadas). O sistema gasta pouco: o monitor lê todas as tomadas numa chamada a cada 3 min, o painel usa essa leitura e o histórico de cada tomada é copiado a cada 15 min ou logo que o monitor vê que ela mudou fora do sistema (app Smart Life, botão). Com 4 tomadas são umas 27 mil chamadas por mês (uns US$ 0,10). O uso aparece em platform.tuya.com → Cloud → Resource Pack.
 5. A conta de desenvolvedor da Tuya vence de tempos em tempos. Em **Configurações**, anote a data de vencimento: o Telegram avisa todo dia nos últimos 15 dias. Para estender, peça em platform.tuya.com.
 
 ## Alertas no Telegram
