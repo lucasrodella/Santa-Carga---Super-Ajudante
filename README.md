@@ -23,7 +23,18 @@ O sistema roda no PC do escritório. Os celulares entram pela **Tailscale**, sem
 
    Depois avisa de novo a cada 2 h, e avisa quando volta ao normal. Na abertura da loja há 10 min de tolerância.
 4. **Principal** mostra quantos totens estão no ar, com problema e fora do horário, com os botões Ligar, Desligar e Reiniciar (Reiniciar corta a energia por 15 s).
-5. **Relatórios**: por mês, a porcentagem do horário em que cada totem ficou no ar, as horas e o kWh. Imprimir → PDF. Horas com o PC desligado aparecem como "sem dados" e não contam na porcentagem.
+5. **Relatórios**: as exibições dos anúncios, lidas dos PDFs do sistema da Santa Carga (veja abaixo). O consumo e o tempo no ar de cada tomada ficam na página do totem.
+
+## Relatórios de veiculação
+
+1. No sistema da Santa Carga, baixe o **Relatório de Inserções Analítico** de cada campanha do mês.
+2. Em **Relatórios → Enviar PDFs**, escolha ou arraste os PDFs (vários de uma vez). Cada um é lido e mostra o cliente, o período, o total e o totem de cada terminal (0648/01, 0648/02…).
+3. Confira e clique em **Gravar** (ou **Gravar todos**). Na primeira vez, escolha o totem de cada terminal; depois o sistema lembra. A soma lida tem que bater com o "Total de Exibições" do PDF, senão nada é gravado. Enviar o mesmo PDF de novo substitui os números, não soma.
+4. A página do mês mostra o total, o gráfico por dia e as tabelas por cliente e por totem (Imprimir → PDF). Clique num cliente para ver o detalhe, o histórico mês a mês e renomear.
+
+**Imagem para o cliente:** na página do cliente, o cartão **Imagem para o cliente** traz o prompt do Google Flow com os números do mês. Copie o prompt, baixe as imagens na ordem mostrada, anexe no Google Flow e gere a arte. O logo de cada cliente é enviado na página dele; o mascote e a referência de estilo, em **Configurações → Imagem do relatório**.
+
+As imagens ficam na pasta `imagens`, ao lado do banco (`BANCO DADOS - SISTEMA\imagens`). A cópia diária guarda só o banco; as imagens ficam protegidas pelo próprio Google Drive (lixeira e versões). Os PDFs não são guardados, só os números.
 
 ## Instalar no PC
 
