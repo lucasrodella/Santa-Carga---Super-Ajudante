@@ -25,6 +25,14 @@ export default function Totens() {
   const router = useRouter();
   const [carregou, setCarregou] = useState(false); // antes da 1ª resposta a lista vazia não quer dizer "nenhum totem"
   const carregar = () => api('/admin/totens').then(setTotens).catch((e) => setErro(e.message)).finally(() => setCarregou(true));
+  const [lendo, setLendo] = useState(false);
+  const [lidaEm, setLidaEm] = useState<Date | null>(null);
+  // Botão Atualizar: pede à Tuya uma leitura nova de todas as tomadas (a automática é a cada 3 min)
+  const atualizar = () => {
+    setLendo(true);
+    setErro('');
+    api('/admin/totens?nova=1').then((t) => { setTotens(t); setLidaEm(new Date()); }).catch((e) => setErro(e.message)).finally(() => setLendo(false));
+  };
 
   useEffect(() => {
     carregar();
@@ -62,7 +70,7 @@ export default function Totens() {
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Button className="w-full sm:w-auto" onClick={() => setNovo(!novo)}><Plus /> Novo totem</Button>
-        <Button variant="outline" className="flex-1 sm:flex-none" onClick={carregar}><RefreshCw /> Atualizar</Button>
+        <Button variant="outline" className="flex-1 sm:flex-none" onClick={atualizar} disabled={lendo}><RefreshCw className={cn(lendo && 'animate-spin')} /> {lendo ? 'Lendo…' : 'Atualizar'}</Button>
         <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <Segmented
             label="Filtrar totens"
@@ -99,7 +107,7 @@ export default function Totens() {
       <Card className="overflow-hidden p-0 sm:p-0">
         <div className="flex items-center justify-between border-b border-border px-5 py-4 sm:px-6">
           <CardTitle>Totens</CardTitle>
-          <span className="text-xs text-muted-foreground">Tomadas lidas a cada 3 min</span>
+          <span className="num text-xs text-muted-foreground" aria-live="polite">{lidaEm ? `Lidas agora às ${lidaEm.toLocaleTimeString('pt-BR')}` : 'Tomadas lidas a cada 3 min'}</span>
         </div>
         {!carregou ? null : !lista.length ? (
           <Vazio icone={<MonitorPlay />} titulo={totens.length ? 'Nenhum totem neste filtro' : 'Nenhum totem cadastrado'}>

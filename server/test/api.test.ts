@@ -265,6 +265,17 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   const lidas = leituras;
   for (let i = 0; i < 3; i++) { await req('GET', '/api/admin/totens'); await req('GET', `/api/admin/totens/${tela.id}/tomada`); }
   assert.equal(leituras, lidas);
+  // Botão Atualizar (?nova=1): lê a tomada de novo, menos se a leitura tem menos de 10 s (clique duplo)
+  await req('GET', '/api/admin/totens?nova=1');
+  assert.equal(leituras, lidas);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 11_000 });
+  await req('GET', '/api/admin/totens?nova=1');
+  await req('GET', `/api/admin/totens/${tela.id}/tomada?nova=1`); // a da lista acabou de ser lida
+  assert.equal(leituras, lidas + 1);
+  t.mock.timers.setTime(Date.now() + 11_000);
+  await req('GET', `/api/admin/totens/${tela.id}/tomada?nova=1`);
+  t.mock.timers.reset();
+  assert.equal(leituras, lidas + 2);
   assert.equal((await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.ligada, false);
   assert.deepEqual(info.eventos.map((e: any) => [e.origem, e.ligada, e.quem]), [['painel', false, 'admin'], ['horario', true, null], ['horario', false, null], ['horario', true, null], ['tomada', true, null]]);
 

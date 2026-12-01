@@ -122,18 +122,20 @@ export async function criarApp() {
     for (const [id, estado] of mapa) leituras.set(id, { em: Date.now(), estado });
     return mapa;
   }
-  /** Estado lido nos últimos 4 min de cada tomada, ou null se falta alguma. */
-  function leituraRecente(ids: string[]) {
+  /** Estado lido nos últimos 4 min (ou `vale` ms) de cada tomada, ou null se falta alguma. */
+  function leituraRecente(ids: string[], vale = LEITURA_VALE) {
     const mapa = new Map<string, EstadoTomada>();
     for (const id of ids) {
       const l = leituras.get(id);
-      if (!l || Date.now() - l.em > LEITURA_VALE) return null;
+      if (!l || Date.now() - l.em > vale) return null;
       mapa.set(id, l.estado);
     }
     return mapa;
   }
-  async function estadoDe(id: string) {
-    const lida = leituraRecente([id])?.get(id);
+  // nova: botão Atualizar do painel; lê a tomada de novo (a leitura dos últimos 10 s vale: clique duplo não gasta 2 chamadas)
+  const NOVA_VALE = 10_000;
+  async function estadoDe(id: string, nova = false) {
+    const lida = leituraRecente([id], nova ? NOVA_VALE : LEITURA_VALE)?.get(id);
     if (lida) return lida;
     const estado = await estadoDa(id);
     leituras.set(id, { em: Date.now(), estado });
@@ -402,7 +404,7 @@ export async function criarApp() {
     });
     const id = { type: 'object', properties: { id: { type: 'integer' } } };
     // Totens
-    admin.get('/totens', async () => {
+    admin.get('/totens', async (req) => {
       const totens = await sql`select id, nome, local, horarios, uf, cidade, cidade_ibge, tomada_id, limite_w, problema, problema_desde
         from totens order by nome`;
       const feriados = await sql`select data, escopo from feriados where data between ${diaBR(-1)} and ${diaBR()}`;
@@ -410,7 +412,7 @@ export async function criarApp() {
       const ids = totens.map((t) => t.tomada_id).filter(Boolean);
       let tomadas = new Map<string, EstadoTomada>();
       // Sem resposta da Tuya, a lista sai sem o consumo (não trava o painel)
-      if (ids.length && tuyaConfigurada()) tomadas = leituraRecente(ids) ?? await lerEstados(ids).catch(() => new Map());
+      if (ids.length && tuyaConfigurada()) tomadas = leituraRecente(ids, (req.query as any).nova ? NOVA_VALE : LEITURA_VALE) ?? await lerEstados(ids).catch(() => new Map());
       return totens.map((t) => ({
         ...t,
         tomada: tomadas.get(t.tomada_id) ?? null,
@@ -493,7 +495,7 @@ export async function criarApp() {
       if (!totem.tomada_id) return { tomada_id: null };
       const eventos = await sql`select em, ligada, origem, quem from tomada_eventos where totem_id = ${totem.id} order by em desc limit 100`; // 10 páginas de 10 no painel; os mais antigos somem
       // Sem resposta da Tuya o histórico ainda aparece; o estado vem como erro
-      const estado = await estadoDe(totem.tomada_id).then((e) => ({ ...e, erro: null }), (e: Error) => ({ online: false, ligada: null, potencia_w: null, tensao_v: null, retorno: null, erro: e.message }));
+      const estado = await estadoDe(totem.tomada_id, Boolean((req.query as any).nova)).then((e) => ({ ...e, erro: null }), (e: Error) => ({ online: false, ligada: null, potencia_w: null, tensao_v: null, retorno: null, erro: e.message }));
       // Pedido ainda não conferido na tomada: o painel mostra que o sistema está de olho
       const p = totem.tomada_pedido as Pedido | null;
       const aguardando = p && !totem.tomada_conferida ? { ligar: p.ligar, desde: new Date(p.desde).toISOString() } : null;

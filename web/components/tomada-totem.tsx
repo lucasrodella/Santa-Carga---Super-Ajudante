@@ -43,6 +43,14 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
   const [pagina, setPagina] = useState(0); // histórico: 10 por página
 
   const carregar = () => tomadaId ? api(`/admin/totens/${telaId}/tomada`).then(setInfo).catch((e) => setErro(e.message)) : setInfo(null);
+  const [lendo, setLendo] = useState(false);
+  const [lidaEm, setLidaEm] = useState<Date | null>(null);
+  // Botão Atualizar: pede à Tuya uma leitura nova da tomada (a automática é a cada 3 min)
+  const atualizar = () => {
+    setLendo(true);
+    setErro('');
+    api(`/admin/totens/${telaId}/tomada?nova=1`).then((i) => { setInfo(i); setLidaEm(new Date()); }).catch((e) => setErro(e.message)).finally(() => setLendo(false));
+  };
   useEffect(() => {
     carregar();
     setPagina(0);
@@ -103,8 +111,13 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
           </CardDescription>
         </div>
         {!tomadas && (
-          <div className="flex gap-2">
-            {tomadaId && <Button variant="ghost" size="sm" onClick={carregar} aria-label="Atualizar estado da tomada"><RefreshCw /></Button>}
+          <div className="flex items-center gap-2">
+            {tomadaId && lidaEm && !lendo && <span className="num text-xs text-muted-foreground" aria-live="polite">Lida às {lidaEm.toLocaleTimeString('pt-BR')}</span>}
+            {tomadaId && (
+              <Button variant="ghost" size="sm" onClick={atualizar} disabled={lendo} aria-label="Ler a tomada agora" title="Ler a tomada agora">
+                <RefreshCw className={cn(lendo && 'animate-spin')} />
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={escolher} disabled={ocupado}>{tomadaId ? 'Trocar tomada' : 'Escolher tomada'}</Button>
           </div>
         )}
