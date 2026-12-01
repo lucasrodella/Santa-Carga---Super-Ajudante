@@ -620,32 +620,6 @@ test('monitor: estado, consumo, alertas no Telegram, Tuya fora do ar e venciment
   await req('DELETE', `/api/admin/totens/${semTomada}`);
 });
 
-test('relatório do mês: % no ar no horário, horas e kWh por totem', async (t) => {
-  const { app, req: r } = await abrir(t);
-  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
-  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
-    const banco = abrirBanco(process.env.BANCO!);
-  t.after(() => banco.end());
-  const { id } = (await req('POST', '/api/admin/totens', { nome: 'Totem do relatório' })).body;
-  // Segundas, 08:00–12:00; nos outros dias fechado. Mês já fechado (outubro): o mês corrente só conta até agora
-  const so = Array.from({ length: 7 }, (_, i) => (i === 1 ? [['08:00', '12:00']] : []));
-  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: { dias: so, feriado: null } });
-  const em = (s: string) => new Date(s + '-03:00');
-  // O estado vem de setembro (antes do mês); cai às 09:00 e volta às 10:00 de 12/10
-  await banco`insert into estado_eventos (totem_id, em, online, ligada, no_ar) values
-    (${id}, ${em('2026-09-20T10:00:00')}, true, true, true),
-    (${id}, ${em('2026-10-12T09:00:00')}, false, null, false),
-    (${id}, ${em('2026-10-12T10:00:00')}, true, true, true)`;
-  // 62 W de 10:00 a 10:58, a cada 2 min; a última leitura vale até 5 min: 62 W × 63 min ≈ 0,07 kWh
-  for (let m = 0; m < 60; m += 2) await banco`insert into consumo (totem_id, em, potencia_w) values (${id}, ${new Date(em('2026-10-12T10:00:00').getTime() + m * 60_000)}, 62)`;
-
-  assert.equal((await req('GET', '/api/admin/relatorio?mes=2026-13')).status, 400);
-  const linha = (await req('GET', '/api/admin/relatorio?mes=2026-10')).body.find((l: any) => l.totem_id === id);
-  // Segundas de outubro: 05, 12, 19 e 26 = 4 × 4 h = 16 h de horário; fora do ar só 1 h
-  assert.deepEqual(linha, { totem_id: id, nome: 'Totem do relatório', percentual: 93.8, horas_no_ar: 15, horas_horario: 16, horas_sem_dados: 0, kwh: 0.07 });
-  await req('DELETE', `/api/admin/totens/${id}`);
-});
-
 test('principal: resumo dos totens, consumo do dia e alertas recentes', async (t) => {
   const { req: r } = await abrir(t);
   const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
@@ -792,4 +766,46 @@ test('veiculação: ler, gravar, terminal novo, substituir e totem com exibiçõ
   const excluir = await req('DELETE', `/api/admin/totens/${totemA}`);
   assert.equal(excluir.status, 409);
   assert.equal(excluir.body.erro, 'Este totem tem exibições guardadas nos relatórios e não pode ser excluído.');
+});
+
+test('veiculação: relatório do mês e página do cliente', async (t) => {
+  const { req, enviar, gravar } = await abrirVeiculacao(t);
+  const C: [string, string] = ['0648/93', 'Rel Totem C'], D: [string, string] = ['0648/94', 'Rel Totem D'];
+  const id = (n: number) => `BBBBBBBB-0000-0000-0000-00000000000${n}`;
+  const setembro = { inicio: '01/09/2026', fim: '30/09/2026' };
+  const x1 = relatorioFalso({ ...setembro, id: id(1), campanha: 'Rel Cliente X - Anúncio', dias: [
+    { dia: '01/09/2026', linhas: [[...C, 10], [...D, 20]] }, { dia: '02/09/2026', linhas: [[...C, 5]] }] });
+  assert.equal((await gravar(x1, { cliente: 'Rel Cliente X', terminais: { '0648/93': 'novo', '0648/94': 'novo' } })).status, 200);
+  const x2 = relatorioFalso({ ...setembro, id: id(2), campanha: 'Rel Cliente X - Anúncio 2', dias: [{ dia: '01/09/2026', linhas: [[...C, 1]] }] });
+  const gx = (await gravar(x2, { cliente: 'Rel Cliente X', terminais: {} })).body;
+  const gy = (await gravar(relatorioFalso({ ...setembro, id: id(3), campanha: 'Rel Cliente Y - Anúncio', dias: [{ dia: '02/09/2026', linhas: [[...D, 7]] }] }), { cliente: 'Rel Cliente Y', terminais: {} })).body;
+  await gravar(relatorioFalso({ inicio: '01/08/2026', fim: '31/08/2026', id: id(1), campanha: 'Rel Cliente X - Anúncio', dias: [{ dia: '31/08/2026', linhas: [[...C, 100]] }] }), { cliente: 'Rel Cliente X', terminais: {} });
+  const totens = (await req('GET', '/api/admin/totens')).body;
+  const tc = totens.find((x: any) => x.nome === 'Rel Totem C').id, td = totens.find((x: any) => x.nome === 'Rel Totem D').id;
+
+  assert.equal((await req('GET', '/api/admin/veiculacao?mes=2026-13')).status, 400);
+  const mes = (await req('GET', '/api/admin/veiculacao?mes=2026-09')).body;
+  assert.deepEqual([mes.total, mes.dias], [43, 2]);
+  assert.deepEqual(mes.por_dia, [{ dia: '2026-09-01', quantidade: 31 }, { dia: '2026-09-02', quantidade: 12 }]);
+  assert.deepEqual(mes.clientes, [
+    { id: gx.anunciante_id, nome: 'Rel Cliente X', total: 36, por_totem: { [tc]: 16, [td]: 20 } },
+    { id: gy.anunciante_id, nome: 'Rel Cliente Y', total: 7, por_totem: { [td]: 7 } },
+  ]);
+  assert.deepEqual(mes.totens, [{ id: td, nome: 'Rel Totem D', total: 27, clientes: 2 }, { id: tc, nome: 'Rel Totem C', total: 16, clientes: 1 }]);
+  assert.ok((await req('GET', '/api/admin/clientes')).body.some((c: any) => c.id === gy.anunciante_id && c.nome === 'Rel Cliente Y'));
+
+  const cx = (await req('GET', `/api/admin/clientes/${gx.anunciante_id}?mes=2026-09`)).body;
+  assert.deepEqual([cx.nome, cx.total, cx.imagens], ['Rel Cliente X', 36, []]);
+  assert.deepEqual(cx.por_dia, [{ dia: '2026-09-01', quantidade: 31 }, { dia: '2026-09-02', quantidade: 5 }]);
+  assert.deepEqual(cx.por_totem, [{ totem_id: td, nome: 'Rel Totem D', quantidade: 20 }, { totem_id: tc, nome: 'Rel Totem C', quantidade: 16 }]);
+  assert.deepEqual(cx.campanhas, [{ id: id(1), nome: 'Rel Cliente X - Anúncio', total: 35 }, { id: id(2), nome: 'Rel Cliente X - Anúncio 2', total: 1 }]);
+  assert.deepEqual(cx.historico, [{ mes: '2026-08', total: 100 }, { mes: '2026-09', total: 36 }]);
+  assert.equal((await req('GET', '/api/admin/clientes/999999?mes=2026-09')).status, 404);
+
+  // Renomear: o nome novo vale para os próximos PDFs das campanhas dele; nome de outro cliente é recusado
+  assert.equal((await req('PUT', `/api/admin/clientes/${gx.anunciante_id}`, { nome: 'Rel Cliente X Ltda' })).status, 200);
+  assert.equal((await enviar('ler', x1)).body.cliente.nome, 'Rel Cliente X Ltda');
+  const repetido = await req('PUT', `/api/admin/clientes/${gy.anunciante_id}`, { nome: 'rel cliente x ltda' });
+  assert.equal(repetido.status, 409);
+  assert.equal(repetido.body.erro, 'Já existe um cliente com esse nome.');
 });

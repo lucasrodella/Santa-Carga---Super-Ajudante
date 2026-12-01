@@ -8,7 +8,7 @@ import path from 'node:path';
 import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
 import { decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
 import { enviarTelegram, telegramConfigurado } from './telegram.ts';
-import { kwhDoPeriodo, resumoDoPeriodo } from './relatorio.ts';
+import { kwhDoPeriodo } from './relatorio.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
 import { abrirBanco } from './banco.ts';
 import { clienteDaCampanha, lerRelatorioPdf, type RelatorioLido } from './veiculacao.ts';
@@ -667,35 +667,73 @@ export async function criarApp() {
       return { ok: true, ...gravado, total: r.total };
     });
 
-    // Relatório do mês por totem: % do horário de funcionamento no ar, horas e kWh
-    admin.get('/relatorio', {
-      schema: { querystring: { type: 'object', required: ['mes'], properties: { mes: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' } } } },
-    }, async (req) => {
-      const { mes } = req.query as { mes: string };
-      const [ano, m] = mes.split('-').map(Number);
-      const inicio = Date.parse(`${mes}-01T00:00:00-03:00`);
-      const proximo = `${m === 12 ? ano + 1 : ano}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`;
-      const fim = Math.min(Date.parse(`${proximo}-01T00:00:00-03:00`), Date.now()); // mês corrente: até agora
-      const [totens, antes, eventos, consumo, feriados] = await Promise.all([
-        sql`select id, nome, horarios, uf, cidade_ibge from totens order by nome`,
-        // O estado no começo do mês é o do último evento antes dele
-        sql`select totem_id, max(em) as em, no_ar from estado_eventos where em < ${new Date(inicio)} group by totem_id`,
-        sql`select totem_id, em, no_ar from estado_eventos where em >= ${new Date(inicio)} and em < ${new Date(fim)}`,
-        sql`select totem_id, em, potencia_w from consumo where em >= ${new Date(inicio)} and em < ${new Date(fim)}`,
-        sql`select data, escopo from feriados where data >= ${mes + '-01'} and data < ${proximo + '-01'}`,
+    // Relatório de veiculação do mês: total, por dia, por cliente e por totem
+    const mesValido = { type: 'object', required: ['mes'], properties: { mes: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' } } };
+    const diasDoMes = (mes: string) => [`${mes}-01`, `${mes}-31`]; // dia é texto AAAA-MM-DD: o dia 31 cobre qualquer mês
+    admin.get('/veiculacao', { schema: { querystring: mesValido } }, async (req) => {
+      const [de, ate] = diasDoMes((req.query as { mes: string }).mes);
+      const linhas = await sql`select e.dia, e.quantidade, e.totem_id, t.nome as totem, a.id as cliente_id, a.nome as cliente
+        from exibicoes e join campanhas c on c.id = e.campanha_id join anunciantes a on a.id = c.anunciante_id join totens t on t.id = e.totem_id
+        where e.dia between ${de} and ${ate}`;
+      const dias = new Map<string, number>();
+      const clientes = new Map<number, { id: number; nome: string; total: number; por_totem: Record<number, number> }>();
+      const totens = new Map<number, { id: number; nome: string; total: number; ids: Set<number> }>();
+      for (const l of linhas) {
+        dias.set(l.dia, (dias.get(l.dia) ?? 0) + l.quantidade);
+        const c = clientes.get(l.cliente_id) ?? { id: l.cliente_id, nome: l.cliente, total: 0, por_totem: {} };
+        c.total += l.quantidade;
+        c.por_totem[l.totem_id] = (c.por_totem[l.totem_id] ?? 0) + l.quantidade;
+        clientes.set(c.id, c);
+        const t = totens.get(l.totem_id) ?? { id: l.totem_id, nome: l.totem, total: 0, ids: new Set<number>() };
+        t.total += l.quantidade;
+        t.ids.add(l.cliente_id);
+        totens.set(t.id, t);
+      }
+      return {
+        total: linhas.reduce((s, l) => s + l.quantidade, 0), dias: dias.size,
+        por_dia: [...dias].sort(([a], [b]) => a.localeCompare(b)).map(([dia, quantidade]) => ({ dia, quantidade })),
+        clientes: [...clientes.values()].sort((a, b) => b.total - a.total),
+        totens: [...totens.values()].sort((a, b) => b.total - a.total).map(({ ids, ...t }) => ({ ...t, clientes: ids.size })),
+      };
+    });
+
+    // Clientes (anunciantes): lista, página do cliente no mês e renomear
+    admin.get('/clientes', async () => sql`select id, nome from anunciantes order by nome`);
+    admin.get('/clientes/:id', { schema: { params: id, querystring: mesValido } }, async (req, reply) => {
+      const clienteId = (req.params as any).id;
+      const [de, ate] = diasDoMes((req.query as { mes: string }).mes);
+      const [cliente] = await sql`select id, nome from anunciantes where id = ${clienteId}`;
+      if (!cliente) return reply.code(404).send({ erro: 'Cliente não encontrado' });
+      const [linhas, historico, imagens] = await Promise.all([
+        sql`select e.dia, e.quantidade, e.totem_id, t.nome as totem, c.id as campanha_id, c.nome as campanha
+          from exibicoes e join campanhas c on c.id = e.campanha_id join totens t on t.id = e.totem_id
+          where c.anunciante_id = ${clienteId} and e.dia between ${de} and ${ate}`,
+        sql`select substr(e.dia, 1, 7) as mes, sum(e.quantidade) as total from exibicoes e join campanhas c on c.id = e.campanha_id
+          where c.anunciante_id = ${clienteId} group by 1 order by 1`,
+        sql`select id, tipo, nome from imagens where anunciante_id = ${clienteId} order by id`,
       ]);
-      const horas = (min: number) => Math.round(min / 6) / 10;
-      return totens.map((t) => {
-        const ev = [...antes, ...eventos].filter((e) => e.totem_id === t.id).map((e) => ({ em: +e.em, no_ar: e.no_ar }));
-        const r = resumoDoPeriodo(ev, t.horarios as Horarios | null, feriadosDoTotem(t, feriados as any), inicio, fim);
-        const kwh = kwhDoPeriodo(consumo.filter((c) => c.totem_id === t.id).map((c) => ({ em: +c.em, w: c.potencia_w })), inicio, fim);
-        return {
-          totem_id: t.id, nome: t.nome,
-          percentual: r.minutosHorario ? Math.round((r.minutosNoAr / r.minutosHorario) * 1000) / 10 : null,
-          horas_no_ar: horas(r.minutosNoAr), horas_horario: horas(r.minutosHorario), horas_sem_dados: horas(r.minutosSemDados),
-          kwh: Math.round(kwh * 100) / 100,
-        };
-      });
+      const somar = <K>(chave: (l: any) => K, extra: (l: any) => object) => {
+        const m = new Map<K, any>();
+        for (const l of linhas) { const x = m.get(chave(l)) ?? { ...extra(l), q: 0 }; x.q += l.quantidade; m.set(chave(l), x); }
+        return [...m.values()];
+      };
+      return {
+        ...cliente, total: linhas.reduce((s, l) => s + l.quantidade, 0),
+        por_dia: somar((l) => l.dia, (l) => ({ dia: l.dia })).sort((a, b) => a.dia.localeCompare(b.dia)).map(({ q, ...x }) => ({ ...x, quantidade: q })),
+        por_totem: somar((l) => l.totem_id, (l) => ({ totem_id: l.totem_id, nome: l.totem })).sort((a, b) => b.q - a.q).map(({ q, ...x }) => ({ ...x, quantidade: q })),
+        campanhas: somar((l) => l.campanha_id, (l) => ({ id: l.campanha_id, nome: l.campanha })).sort((a, b) => b.q - a.q).map(({ q, ...x }) => ({ ...x, total: q })),
+        historico, imagens,
+      };
+    });
+    admin.put('/clientes/:id', {
+      schema: { params: id, body: { type: 'object', required: ['nome'], additionalProperties: false, properties: { nome: { type: 'string', minLength: 1, maxLength: 100 } } } },
+    }, async (req, reply) => {
+      const clienteId = (req.params as any).id, nome = (req.body as { nome: string }).nome.trim();
+      if (!nome) return reply.code(400).send({ erro: 'Informe o nome do cliente.' });
+      if ((await sql`select id, nome from anunciantes where id <> ${clienteId}`).some((a) => semAcento(a.nome) === semAcento(nome)))
+        return reply.code(409).send({ erro: 'Já existe um cliente com esse nome.' });
+      const r = await sql`update anunciantes set nome = ${nome} where id = ${clienteId} returning id`;
+      return r.length ? { ok: true } : reply.code(404).send({ erro: 'Cliente não encontrado' });
     });
 
     // Principal: quantos totens estão no ar, com problema, fora do horário e sem tomada; kWh do mês até agora
