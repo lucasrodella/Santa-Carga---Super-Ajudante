@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardDescription, CardTitle, Erro, Vazio } from '@/components/ui/card';
 import { DateInput } from '@/components/ui/date-input';
 import { Field } from '@/components/ui/input';
+import { Imagens, type Imagem } from '@/components/imagens';
 import { Situacao } from '@/components/situacao';
 import { api } from '@/lib/api';
 
@@ -20,7 +21,10 @@ export default function Configuracoes() {
   const [ocupado, setOcupado] = useState('');
   const [aviso, setAviso] = useState('');
   const [erro, setErro] = useState('');
+  const [imagens, setImagens] = useState<Imagem[]>([]);
+  const recarregarImagens = () => { api<Imagem[]>('/admin/imagens').then(setImagens).catch((e) => setErro(e.message)); };
 
+  useEffect(recarregarImagens, []);
   useEffect(() => {
     api<Config>('/admin/config').then((c) => { setConfig(c); setVence(c.tuya_expira_em ?? ''); }).catch((e) => setErro(e.message));
   }, []);
@@ -120,6 +124,14 @@ export default function Configuracoes() {
             ))}
         </Card>
       )}
+
+      <Card>
+        <CardTitle>Imagem do relatório</CardTitle>
+        <CardDescription className="mt-1">
+          Vão em todo prompt do Google Flow, de todos os clientes: o mascote da Santa Carga e uma arte pronta como referência de estilo. O logo de cada cliente fica na página dele, em Relatórios.
+        </CardDescription>
+        <div className="mt-4"><Imagens tipos={['mascote', 'referencia']} imagens={imagens} onMudou={recarregarImagens} /></div>
+      </Card>
     </div>
   );
 }

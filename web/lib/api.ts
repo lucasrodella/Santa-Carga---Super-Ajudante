@@ -17,3 +17,24 @@ export async function api<T = any>(caminho: string, opts: RequestInit & { json?:
 
 export const dataHora = (s?: string | null) => (s ? new Date(s).toLocaleString('pt-BR') : 'Nunca');
 export const data = (s?: string | null) => (s ? new Date(s.slice(0, 10) + 'T12:00').toLocaleDateString('pt-BR') : '');
+
+/** Arquivo protegido (imagem do relatório), lido com o token. */
+export async function arquivo(caminho: string): Promise<Blob> {
+  const r = await fetch('/api' + caminho, { headers: { Authorization: `Bearer ${localStorage.getItem('token') ?? ''}` } });
+  if (r.status === 401) {
+    localStorage.removeItem('token');
+    location.href = '/login/';
+  }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro ?? `Erro ${r.status}`);
+  return r.blob();
+}
+
+/** Baixa um arquivo protegido com o nome dado (a extensão sai do tipo do arquivo). */
+export async function baixar(caminho: string, nome: string) {
+  const b = await arquivo(caminho);
+  const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[b.type] ?? '';
+  const url = URL.createObjectURL(b);
+  const a = Object.assign(document.createElement('a'), { href: url, download: ext ? `${nome}.${ext}` : nome });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
