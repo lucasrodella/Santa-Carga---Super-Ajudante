@@ -3,7 +3,7 @@ import fstatic from '@fastify/static';
 import rateLimit from '@fastify/rate-limit';
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
 import { decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
@@ -734,6 +734,59 @@ export async function criarApp() {
         return reply.code(409).send({ erro: 'Já existe um cliente com esse nome.' });
       const r = await sql`update anunciantes set nome = ${nome} where id = ${clienteId} returning id`;
       return r.length ? { ok: true } : reply.code(404).send({ erro: 'Cliente não encontrado' });
+    });
+
+    // Imagens do prompt do Google Flow: o arquivo fica em <pasta do banco>/imagens (o Drive faz o backup), o registro no banco.
+    // Logo (por cliente), mascote e referência de estilo (gerais) são uma de cada: a nova substitui a anterior.
+    const PASTA_IMAGENS = path.join(path.dirname(sql.arquivo), 'imagens');
+    const FORMATOS: Record<string, { ext: string; confere: (b: Buffer) => boolean }> = {
+      'image/png': { ext: 'png', confere: (b) => b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) },
+      'image/jpeg': { ext: 'jpg', confere: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+      'image/webp': { ext: 'webp', confere: (b) => b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP' },
+    };
+    const formatoDa = (arquivo: string) => Object.entries(FORMATOS).find(([, f]) => arquivo.endsWith('.' + f.ext))?.[0] ?? 'application/octet-stream';
+    const apagarImagem = async (img: { id: number; arquivo: string }) => {
+      await sql`delete from imagens where id = ${img.id}`;
+      rmSync(path.join(PASTA_IMAGENS, img.arquivo), { force: true });
+    };
+    admin.post('/imagens', {
+      schema: { querystring: { type: 'object', required: ['tipo', 'nome'], properties: {
+        tipo: { enum: ['logo', 'mascote', 'referencia', 'outra'] }, nome: { type: 'string', minLength: 1, maxLength: 100 }, anunciante_id: { type: 'integer' } } } },
+    }, async (req, reply) => {
+      const q = req.query as { tipo: string; nome: string; anunciante_id?: number };
+      const formato = FORMATOS[String(req.headers['content-type'])];
+      if (!formato || !Buffer.isBuffer(req.body) || !formato.confere(req.body)) return reply.code(415).send({ erro: 'Envie uma imagem PNG, JPEG ou WebP.' });
+      const geral = q.tipo === 'mascote' || q.tipo === 'referencia';
+      if (geral && q.anunciante_id !== undefined) return reply.code(400).send({ erro: 'Mascote e referência de estilo são imagens gerais, sem cliente.' });
+      if (!geral && q.anunciante_id === undefined) return reply.code(400).send({ erro: 'Escolha o cliente da imagem.' });
+      if (!geral && !(await sql`select 1 from anunciantes where id = ${q.anunciante_id}`).length) return reply.code(404).send({ erro: 'Cliente não encontrado' });
+      const antigas = q.tipo === 'outra' ? [] : await sql`select id, arquivo from imagens where tipo = ${q.tipo} and anunciante_id is ${q.anunciante_id ?? null}`;
+      const [nova] = await sql`insert into imagens (anunciante_id, tipo, nome, arquivo) values (${q.anunciante_id ?? null}, ${q.tipo}, ${q.nome.trim()}, '') returning id`;
+      const arquivo = `${nova.id}.${formato.ext}`;
+      try {
+        mkdirSync(PASTA_IMAGENS, { recursive: true });
+        writeFileSync(path.join(PASTA_IMAGENS, arquivo), req.body);
+      } catch (e) {
+        await sql`delete from imagens where id = ${nova.id}`; // sem o arquivo, o registro não fica
+        throw e;
+      }
+      await sql`update imagens set arquivo = ${arquivo} where id = ${nova.id}`;
+      for (const a of antigas) await apagarImagem(a as any);
+      return { id: nova.id };
+    });
+    admin.get('/imagens', async () => sql`select id, tipo, nome from imagens where anunciante_id is null order by id`);
+    admin.get('/imagens/:id', { schema: { params: id } }, async (req, reply) => {
+      const [img] = await sql`select nome, arquivo from imagens where id = ${(req.params as any).id}`;
+      const arquivo = img?.arquivo && path.join(PASTA_IMAGENS, img.arquivo);
+      if (!arquivo || !existsSync(arquivo)) return reply.code(404).send({ erro: 'Imagem não encontrada' });
+      return reply.header('content-type', formatoDa(img.arquivo))
+        .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(img.nome)}${path.extname(img.arquivo)}`)
+        .send(readFileSync(arquivo));
+    });
+    admin.delete('/imagens/:id', { schema: { params: id } }, async (req) => {
+      const [img] = await sql`select id, arquivo from imagens where id = ${(req.params as any).id}`;
+      if (img) await apagarImagem(img as any);
+      return { ok: true };
     });
 
     // Principal: quantos totens estão no ar, com problema, fora do horário e sem tomada; kWh do mês até agora

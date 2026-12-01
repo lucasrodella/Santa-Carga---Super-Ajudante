@@ -809,3 +809,42 @@ test('veiculação: relatório do mês e página do cliente', async (t) => {
   assert.equal(repetido.status, 409);
   assert.equal(repetido.body.erro, 'Já existe um cliente com esse nome.');
 });
+
+test('imagens: enviar, baixar, trocar o logo e apagar', async (t) => {
+  const { app, req, gravar } = await abrirVeiculacao(t);
+  const { token } = (await app.inject({ method: 'POST', url: '/api/login', payload: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).json();
+  const pdf = relatorioFalso({ id: 'CCCCCCCC-0000-0000-0000-000000000001', campanha: 'Img Cliente - Anúncio', dias: [{ dia: '01/10/2026', linhas: [['0648/95', 'Img Totem', 3]] }] });
+  const cliente = (await gravar(pdf, { cliente: 'Img Cliente', terminais: { '0648/95': 'novo' } })).body.anunciante_id;
+  const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('resto da imagem')]);
+  const subir = async (query: string, corpo: Buffer, tipo = 'image/png') => {
+    const r = await app.inject({ method: 'POST', url: '/api/admin/imagens?' + query, payload: corpo, headers: { 'content-type': tipo, authorization: `Bearer ${token}` } });
+    return { status: r.statusCode, body: r.json() };
+  };
+  const baixar = (id: number) => app.inject({ method: 'GET', url: `/api/admin/imagens/${id}`, headers: { authorization: `Bearer ${token}` } });
+  const pasta = path.join(path.dirname(process.env.BANCO!), 'imagens');
+
+  const logo = await subir(`tipo=logo&nome=${encodeURIComponent('Logo Img Ção')}&anunciante_id=${cliente}`, PNG);
+  assert.equal(logo.status, 200);
+  assert.ok(existsSync(path.join(pasta, `${logo.body.id}.png`)));
+  const r = await baixar(logo.body.id);
+  assert.deepEqual([r.statusCode, r.headers['content-type'], r.rawPayload.equals(PNG)], [200, 'image/png', true]);
+  assert.equal(r.headers['content-disposition'], `attachment; filename*=UTF-8''${encodeURIComponent('Logo Img Ção')}.png`);
+  assert.deepEqual((await req('GET', `/api/admin/clientes/${cliente}?mes=2026-10`)).body.imagens, [{ id: logo.body.id, tipo: 'logo', nome: 'Logo Img Ção' }]);
+
+  // Logo novo substitui o anterior (registro e arquivo)
+  const logo2 = await subir(`tipo=logo&nome=Logo2&anunciante_id=${cliente}`, PNG);
+  assert.equal(existsSync(path.join(pasta, `${logo.body.id}.png`)), false);
+  assert.equal((await baixar(logo.body.id)).statusCode, 404);
+
+  // Regras: mascote e referência são gerais; logo é de um cliente; só imagem de verdade
+  assert.equal((await subir(`tipo=mascote&nome=M&anunciante_id=${cliente}`, PNG)).status, 400);
+  assert.equal((await subir('tipo=logo&nome=L', PNG)).status, 400);
+  assert.equal((await subir(`tipo=outra&nome=X&anunciante_id=${cliente}`, Buffer.from('não é png'))).status, 415);
+  assert.equal((await subir(`tipo=outra&nome=X&anunciante_id=${cliente}`, Buffer.from('texto'), 'text/plain')).status, 415);
+  const mascote = await subir('tipo=mascote&nome=Mascote', PNG);
+  assert.ok((await req('GET', '/api/admin/imagens')).body.some((i: any) => i.id === mascote.body.id && i.tipo === 'mascote'));
+
+  assert.equal((await req('DELETE', `/api/admin/imagens/${logo2.body.id}`)).status, 200);
+  assert.equal(existsSync(path.join(pasta, `${logo2.body.id}.png`)), false);
+  assert.deepEqual((await req('GET', `/api/admin/clientes/${cliente}?mes=2026-10`)).body.imagens, []);
+});
