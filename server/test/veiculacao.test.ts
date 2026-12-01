@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clienteDaCampanha, lerRelatorioPdf } from '../src/veiculacao.ts';
 import { relatorioFalso } from './pdf-falso.ts';
+import { promptDaImagem } from '../src/prompt.ts';
 
 const T: [string, string][] = [['0648/01', 'Faculdade Toledo'], ['0648/02', 'Academia Atletic'], ['0648/04', 'Churrascaria Guaíba']];
 
@@ -42,4 +43,26 @@ test('clienteDaCampanha: texto antes do primeiro " - "', () => {
   assert.equal(clienteDaCampanha('Bongos - Anúncio'), 'Bongos');
   assert.equal(clienteDaCampanha('Faculdade Toledo - Parceiro - Video 1 - 06/2026'), 'Faculdade Toledo');
   assert.equal(clienteDaCampanha('  Sem traço '), 'Sem traço');
+});
+
+test('promptDaImagem: textos exatos, números pt-BR, totens do maior para o menor e o papel de cada anexo', () => {
+  const p = promptDaImagem({
+    cliente: 'Bongos Pet Company', mes: '2026-10',
+    totens: [{ nome: 'Faculdade Toledo', quantidade: 2470 }, { nome: 'Academia Atletic', quantidade: 2943 }, { nome: 'Churrascaria Guaíba', quantidade: 2145 }],
+    anexos: [{ tipo: 'referencia', nome: 'Referência' }, { tipo: 'logo', nome: 'Logo Bongos' }, { tipo: 'mascote', nome: 'Mascote' }],
+  });
+  for (const t of ['"RELATÓRIO DE OUTUBRO – BONGOS PET COMPANY"', '"OUTUBRO 2026"', '"Academia Atletic – 2.943 EXIBIÇÕES"',
+    '"Faculdade Toledo – 2.470 EXIBIÇÕES"', '"Churrascaria Guaíba – 2.145 EXIBIÇÕES"', '"Total Geral: 7.558 EXIBIÇÕES"', '4:3'])
+    assert.ok(p.includes(t), `faltou ${t}`);
+  assert.ok(p.indexOf('Academia Atletic –') < p.indexOf('Faculdade Toledo –') && p.indexOf('Faculdade Toledo –') < p.indexOf('Churrascaria Guaíba –'));
+  assert.match(p, /NOS 3 TOTENS/);
+  assert.match(p, /Imagem 1[^\n]*referência de estilo/i);
+  assert.match(p, /Imagem 2[^\n]*logo/i);
+  assert.match(p, /Imagem 3[^\n]*mascote/i);
+  assert.match(p, /não mude nenhum número/i);
+  // Um totem só e sem logo: frase no singular e o nome do cliente no lugar do logo
+  const um = promptDaImagem({ cliente: 'Loja', mes: '2026-03', totens: [{ nome: 'Academia Atletic', quantidade: 1000 }], anexos: [] });
+  assert.match(um, /NO TOTEM!/);
+  assert.match(um, /"MARÇO 2026"/);
+  assert.match(um, /sem logo/i);
 });

@@ -12,6 +12,7 @@ import { kwhDoPeriodo } from './relatorio.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
 import { abrirBanco } from './banco.ts';
 import { clienteDaCampanha, lerRelatorioPdf, type RelatorioLido } from './veiculacao.ts';
+import { promptDaImagem } from './prompt.ts';
 import { copiarBanco } from './backup.ts';
 
 const FUSO = 'America/Sao_Paulo';
@@ -724,6 +725,19 @@ export async function criarApp() {
         campanhas: somar((l) => l.campanha_id, (l) => ({ id: l.campanha_id, nome: l.campanha })).sort((a, b) => b.q - a.q).map(({ q, ...x }) => ({ ...x, total: q })),
         historico, imagens,
       };
+    });
+    // Prompt do Google Flow do mês: exibições por totem somando todas as campanhas do cliente, e as imagens a anexar, na ordem
+    admin.get('/clientes/:id/prompt', { schema: { params: id, querystring: mesValido } }, async (req, reply) => {
+      const clienteId = (req.params as any).id, mes = (req.query as { mes: string }).mes;
+      const [de, ate] = diasDoMes(mes);
+      const [cliente] = await sql`select nome from anunciantes where id = ${clienteId}`;
+      if (!cliente) return reply.code(404).send({ erro: 'Cliente não encontrado' });
+      const totens = await sql`select t.nome, sum(e.quantidade) as quantidade from exibicoes e join campanhas c on c.id = e.campanha_id join totens t on t.id = e.totem_id
+        where c.anunciante_id = ${clienteId} and e.dia between ${de} and ${ate} group by t.id`;
+      const imagens = await sql`select id, tipo, nome from imagens where anunciante_id = ${clienteId} or anunciante_id is null order by id`;
+      const ordem = ['referencia', 'logo', 'mascote', 'outra'];
+      const anexos = imagens.sort((a, b) => ordem.indexOf(a.tipo) - ordem.indexOf(b.tipo) || a.id - b.id);
+      return { prompt: promptDaImagem({ cliente: cliente.nome, mes, totens: totens as any, anexos: anexos as any }), anexos };
     });
     admin.put('/clientes/:id', {
       schema: { params: id, body: { type: 'object', required: ['nome'], additionalProperties: false, properties: { nome: { type: 'string', minLength: 1, maxLength: 100 } } } },

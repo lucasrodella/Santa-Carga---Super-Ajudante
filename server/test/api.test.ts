@@ -848,3 +848,24 @@ test('imagens: enviar, baixar, trocar o logo e apagar', async (t) => {
   assert.equal(existsSync(path.join(pasta, `${logo2.body.id}.png`)), false);
   assert.deepEqual((await req('GET', `/api/admin/clientes/${cliente}?mes=2026-10`)).body.imagens, []);
 });
+
+test('prompt do Google Flow: números do mês do cliente e anexos na ordem', async (t) => {
+  const { app, req, gravar } = await abrirVeiculacao(t);
+  const { token } = (await app.inject({ method: 'POST', url: '/api/login', payload: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).json();
+  const camp = (n: number, dias: any[]) => relatorioFalso({ inicio: '01/07/2026', fim: '31/07/2026', id: `DDDDDDDD-0000-0000-0000-00000000000${n}`, campanha: `Prompt Cliente - Anúncio ${n}`, dias });
+  const g = (await gravar(camp(1, [{ dia: '01/07/2026', linhas: [['0648/96', 'Prompt Totem E', 1500], ['0648/97', 'Prompt Totem F', 200]] }]),
+    { cliente: 'Prompt Cliente', terminais: { '0648/96': 'novo', '0648/97': 'novo' } })).body;
+  await gravar(camp(2, [{ dia: '02/07/2026', linhas: [['0648/97', 'Prompt Totem F', 2000]] }]), { cliente: 'Prompt Cliente', terminais: {} });
+  const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
+  const subir = async (q: string) => (await app.inject({ method: 'POST', url: '/api/admin/imagens?' + q, payload: PNG, headers: { 'content-type': 'image/png', authorization: `Bearer ${token}` } })).json().id;
+  const outra = await subir(`tipo=outra&nome=Fachada&anunciante_id=${g.anunciante_id}`);
+  const logo = await subir(`tipo=logo&nome=Logo&anunciante_id=${g.anunciante_id}`);
+  const mascote = await subir('tipo=mascote&nome=Mascote');
+  const ref = await subir('tipo=referencia&nome=Estilo');
+
+  const r = (await req('GET', `/api/admin/clientes/${g.anunciante_id}/prompt?mes=2026-07`)).body;
+  assert.deepEqual(r.anexos.map((a: any) => a.id), [ref, logo, mascote, outra]);
+  assert.ok(r.prompt.includes('"Prompt Totem F – 2.200 EXIBIÇÕES"') && r.prompt.includes('"Total Geral: 3.700 EXIBIÇÕES"') && r.prompt.includes('"JULHO 2026"'));
+  assert.ok(r.prompt.indexOf('Prompt Totem F –') < r.prompt.indexOf('Prompt Totem E –'));
+  assert.equal((await req('GET', '/api/admin/clientes/999999/prompt?mes=2026-07')).status, 404);
+});
