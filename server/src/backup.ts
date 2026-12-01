@@ -5,7 +5,7 @@ import path from 'node:path';
 import { abrirBanco, type Sql } from './banco.ts';
 
 /** Tabelas com dados do sistema. Tabela nova entra aqui ou em SEM_DADOS: o teste confere. */
-export const TABELAS = ['totens', 'administradores', 'tomada_eventos', 'estado_eventos', 'consumo', 'alertas', 'config'];
+export const TABELAS = ['totens', 'administradores', 'tomada_eventos', 'estado_eventos', 'consumo', 'alertas', 'config', 'anunciantes', 'campanhas', 'exibicoes', 'importacoes', 'imagens'];
 /** A API baixa de novo sozinha: não contam para "banco vazio". */
 export const SEM_DADOS = ['feriados', 'feriados_buscas'];
 

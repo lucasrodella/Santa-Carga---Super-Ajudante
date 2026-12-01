@@ -108,3 +108,49 @@ create table if not exists config (
   chave text primary key,
   valor text not null
 );
+
+-- ---------- Veiculação: "Relatório de Inserções Analítico" (PDF do sistema da Santa Carga), enviado no painel ----------
+-- Cliente que anuncia nos totens (a fase 2 chama de anunciante); o nome é o que vai na imagem do relatório
+create table if not exists anunciantes (
+  id integer primary key,
+  nome text not null unique,
+  criado_em text not null default (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+-- Campanha = um anúncio na Santa Carga. id = "ID Campanha" do PDF, o mesmo todo mês
+create table if not exists campanhas (
+  id text primary key,
+  anunciante_id int not null references anunciantes(id) on delete cascade,
+  nome text not null,
+  tipo text
+);
+-- Exibições por dia e totem. Totem com exibições não pode ser excluído (references sem cascade)
+create table if not exists exibicoes (
+  campanha_id text not null references campanhas(id) on delete cascade,
+  totem_id int not null references totens(id),
+  dia text not null, -- AAAA-MM-DD
+  quantidade int not null,
+  primary key (campanha_id, totem_id, dia)
+);
+create index if not exists exibicoes_dia on exibicoes (dia);
+-- Cada PDF gravado: período, total e quem enviou
+create table if not exists importacoes (
+  id integer primary key,
+  campanha_id text not null references campanhas(id) on delete cascade,
+  inicio text not null,
+  fim text not null,
+  emissao text,
+  total int not null,
+  arquivo text,
+  em text not null default (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  quem text
+);
+-- Imagens para o prompt do Google Flow. anunciante_id null = imagem geral (mascote, referência de estilo).
+-- O arquivo fica em <pasta do banco>/imagens/<arquivo>, fora do banco (o Drive faz o backup)
+create table if not exists imagens (
+  id integer primary key,
+  anunciante_id int references anunciantes(id) on delete cascade,
+  tipo text not null check (tipo in ('logo', 'mascote', 'referencia', 'outra')),
+  nome text not null,
+  arquivo text not null,
+  criado_em text not null default (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);

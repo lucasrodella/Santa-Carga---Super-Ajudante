@@ -12,6 +12,7 @@ process.env.SEGREDO ??= 'segredo-teste';
 process.env.BANCO = path.join(mkdtempSync(path.join(tmpdir(), 'superajudante-teste-')), 'teste.sqlite');
 const { abrirBanco } = await import('../src/banco.ts');
 const { criarApp } = await import('../src/app.ts');
+const { relatorioFalso } = await import('./pdf-falso.ts');
 // shortcut: o Node no Windows às vezes aborta ao sair ("UV_HANDLE_CLOSING ... async.c") com testes já aprovados;
 // uma pausa curta no fim evita. Tirar quando atualizar o Node e o teste passar sem ela (ver Bug 18 do Visulora).
 after(() => new Promise((r) => setTimeout(r, 300)));
@@ -717,4 +718,78 @@ test('configurações: vencimento da conta Tuya e mensagem de teste no Telegram'
   const falhou = await req('POST', '/api/admin/config/telegram-teste');
   assert.equal(falhou.status, 502);
   assert.match(falhou.body.erro, /^Telegram: /);
+});
+
+/** Login + envio de PDF (corpo cru, como o painel manda). */
+async function abrirVeiculacao(t: any) {
+  const { app, req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const enviar = async (rota: string, pdf: Uint8Array, comToken = true) => {
+    const res = await app.inject({ method: 'POST', url: '/api/admin/veiculacao/' + rota, payload: Buffer.from(pdf),
+      headers: { 'content-type': 'application/pdf', ...(comToken && { authorization: `Bearer ${token}` }) } });
+    return { status: res.statusCode, body: res.json() };
+  };
+  const gravar = (pdf: Uint8Array, escolhas: unknown) => enviar(`gravar?arquivo=teste.pdf&escolhas=${encodeURIComponent(JSON.stringify(escolhas))}`, pdf);
+  return { app, req, enviar, gravar };
+}
+const somaExibicoes = async (campanha: string) => {
+  const b = abrirBanco(process.env.BANCO!);
+  try { return (await b`select coalesce(sum(quantidade), 0) as s from exibicoes where campanha_id = ${campanha}`)[0].s; } finally { await b.end(); }
+};
+
+test('veiculação: ler, gravar, terminal novo, substituir e totem com exibições', async (t) => {
+  const { req, enviar, gravar } = await abrirVeiculacao(t);
+  const ID = 'AAAAAAAA-0000-0000-0000-000000000001';
+  const A: [string, string] = ['0648/91', 'Veic Totem A'], B: [string, string] = ['0648/92', 'Veic Totem B'];
+  const mes = relatorioFalso({ id: ID, campanha: 'Veic Cliente - Anúncio', dias: [
+    { dia: '01/10/2026', linhas: [[...A, 10], [...B, 20]] },
+    { dia: '20/10/2026', linhas: [[...A, 30]] },
+  ] });
+
+  assert.equal((await enviar('ler', mes, false)).status, 401);
+  const outro = await enviar('ler', relatorioFalso({ titulo: 'Fatura', dias: [{ dia: '01/10/2026', linhas: [[...A, 1]] }] }));
+  assert.equal(outro.status, 422);
+  assert.match(outro.body.erro, /não é um Relatório de Inserções/);
+
+  const { id: totemA } = (await req('POST', '/api/admin/totens', { nome: 'Veic Totem A' })).body;
+  const lido = (await enviar('ler', mes)).body;
+  assert.deepEqual([lido.campanha.id, lido.inicio, lido.fim, lido.total, lido.ja_importado], [ID, '2026-10-01', '2026-10-31', 60, false]);
+  assert.deepEqual(lido.cliente, { id: null, nome: 'Veic Cliente' });
+  assert.deepEqual(lido.terminais, [
+    { terminal: '0648/91', nome: 'Veic Totem A', quantidade: 40, totem_id: totemA },
+    { terminal: '0648/92', nome: 'Veic Totem B', quantidade: 20, totem_id: null },
+  ]);
+
+  // Terminal desconhecido sem escolha: recusa (nunca soma em outro totem)
+  const semEscolha = await gravar(mes, { cliente: 'Veic Cliente', terminais: {} });
+  assert.equal(semEscolha.status, 400);
+  assert.equal(semEscolha.body.erro, 'Escolha o totem do terminal 0648/92 (Veic Totem B).');
+  const gravado = await gravar(mes, { cliente: 'Veic Cliente', terminais: { '0648/92': 'novo' } });
+  assert.equal(gravado.status, 200);
+  assert.equal(gravado.body.total, 60);
+  const totemB = (await req('GET', '/api/admin/totens')).body.find((x: any) => x.nome === 'Veic Totem B');
+  assert.ok(totemB);
+  assert.equal(await somaExibicoes(ID), 60);
+
+  // O mesmo PDF de novo: substitui, não dobra; agora já sabe o cliente e os dois terminais
+  assert.equal((await gravar(mes, { cliente: 'Veic Cliente', terminais: {} })).status, 200);
+  assert.equal(await somaExibicoes(ID), 60);
+  const deNovo = (await enviar('ler', mes)).body;
+  assert.deepEqual([deNovo.ja_importado, deNovo.cliente], [true, { id: gravado.body.anunciante_id, nome: 'Veic Cliente' }]);
+  assert.deepEqual(deNovo.terminais.map((x: any) => x.totem_id), [totemA, totemB.id]);
+
+  // PDF de meio de mês (01 a 15/10) depois: troca só esses dias; o dia 20 continua
+  const metade = relatorioFalso({ id: ID, campanha: 'Veic Cliente - Anúncio', inicio: '01/10/2026', fim: '15/10/2026', dias: [{ dia: '01/10/2026', linhas: [[...A, 5]] }] });
+  assert.equal((await gravar(metade, { cliente: 'Veic Cliente', terminais: {} })).status, 200);
+  assert.equal(await somaExibicoes(ID), 35);
+
+  // Campanha nova do mesmo cliente: sugere o cliente que já existe
+  const anuncio2 = relatorioFalso({ id: 'AAAAAAAA-0000-0000-0000-000000000002', campanha: 'Veic Cliente - Anúncio 2', dias: [{ dia: '01/10/2026', linhas: [[...A, 7]] }] });
+  assert.deepEqual((await enviar('ler', anuncio2)).body.cliente, { id: gravado.body.anunciante_id, nome: 'Veic Cliente' });
+
+  // Totem com exibições guardadas não sai (o relatório perderia o nome)
+  const excluir = await req('DELETE', `/api/admin/totens/${totemA}`);
+  assert.equal(excluir.status, 409);
+  assert.equal(excluir.body.erro, 'Este totem tem exibições guardadas nos relatórios e não pode ser excluído.');
 });

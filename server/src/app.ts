@@ -11,6 +11,7 @@ import { enviarTelegram, telegramConfigurado } from './telegram.ts';
 import { kwhDoPeriodo, resumoDoPeriodo } from './relatorio.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
 import { abrirBanco } from './banco.ts';
+import { clienteDaCampanha, lerRelatorioPdf, type RelatorioLido } from './veiculacao.ts';
 import { copiarBanco } from './backup.ts';
 
 const FUSO = 'America/Sao_Paulo';
@@ -55,6 +56,9 @@ export async function criarApp() {
 
   const sql = abrirBanco(process.env.BANCO ?? 'superajudante.sqlite');
   await sql.unsafe(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+  // Coluna que veio depois do banco criado: código do terminal na Santa Carga ('0648/02'), um por totem
+  if (!(await sql`select 1 from pragma_table_info('totens') where name = 'terminal'`).length) await sql.unsafe('alter table totens add column terminal text');
+  await sql.unsafe('create unique index if not exists totens_terminal on totens (terminal)');
 
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test', logController: new LogsEmPortugues() });
   app.addHook('onClose', () => sql.end());
@@ -382,6 +386,9 @@ export async function criarApp() {
     return reply.code(500).send({ erro: 'Erro interno' });
   });
   app.setNotFoundHandler((_req, reply) => reply.code(404).send({ erro: 'Não encontrado' })); // o log fica por conta do requestCompleted
+  // PDF de inserções e imagens do relatório chegam como corpo cru (o arquivo inteiro), até 10 MB
+  app.addContentTypeParser(['application/pdf', 'image/png', 'image/jpeg', 'image/webp'], { parseAs: 'buffer', bodyLimit: 10 * 1024 * 1024 },
+    (_req, corpo, pronto) => pronto(null, corpo));
 
   // ---------- Login (token HMAC "id.validade.assinatura") ----------
   // id 0 = usuário do .env (ADMIN_USER/ADMIN_PASSWORD): só vale enquanto não há administrador cadastrado no banco
@@ -452,7 +459,9 @@ export async function criarApp() {
         where id = ${(req.params as any).id} returning id`;
       return r.length ? { ok: true } : reply.code(404).send({ erro: 'Totem não encontrado' });
     });
-    admin.delete('/totens/:id', { schema: { params: id } }, async (req) => {
+    admin.delete('/totens/:id', { schema: { params: id } }, async (req, reply) => {
+      if ((await sql`select 1 from exibicoes where totem_id = ${(req.params as any).id} limit 1`).length)
+        return reply.code(409).send({ erro: 'Este totem tem exibições guardadas nos relatórios e não pode ser excluído.' });
       const [t] = await sql`delete from totens where id = ${(req.params as any).id} returning tomada_id`; // o histórico da tomada fica, sem o totem
       if (t?.tomada_id && tuyaConfigurada()) await soltarTomada(t.tomada_id);
       return { ok: true };
@@ -567,6 +576,95 @@ export async function criarApp() {
       leituras.delete(totem.tomada_id);
       await definirRetorno(totem.tomada_id,(req.body as { valor: 'power_on' | 'power_off' | 'last' }).valor);
       return { ok: true };
+    });
+
+    // ---------- Veiculação: PDF "Relatório de Inserções Analítico" do sistema da Santa Carga ----------
+    // Dois passos: ler (não grava nada) e gravar (manda o PDF de novo com as escolhas; o número gravado sai sempre do PDF)
+    const semAcento = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+    const pdfDoCorpo = (corpo: unknown) => {
+      if (!Buffer.isBuffer(corpo)) throw Object.assign(new Error('Envie o arquivo PDF.'), { statusCode: 415 });
+      return lerRelatorioPdf(new Uint8Array(corpo));
+    };
+    /** Exibições do PDF somadas por terminal, com o totem que já está ligado a ele (ou o de mesmo nome, ainda sem terminal). */
+    async function terminaisDo(r: RelatorioLido) {
+      const soma = new Map<string, { terminal: string; nome: string; quantidade: number; totem_id: number | null }>();
+      for (const l of r.linhas) {
+        const t = soma.get(l.terminal) ?? { terminal: l.terminal, nome: l.nome, quantidade: 0, totem_id: null };
+        t.quantidade += l.quantidade;
+        t.nome ||= l.nome;
+        soma.set(l.terminal, t);
+      }
+      const totens = await sql`select id, nome, terminal from totens`;
+      for (const t of soma.values())
+        t.totem_id = (totens.find((x) => x.terminal === t.terminal) ?? (t.nome ? totens.find((x) => !x.terminal && semAcento(x.nome) === semAcento(t.nome)) : undefined))?.id ?? null;
+      return [...soma.values()];
+    }
+    /** Cliente da campanha já gravada; senão o de outra campanha com o mesmo começo de nome; senão o nome sugerido. */
+    async function clienteDoPdf(r: RelatorioLido): Promise<{ id: number | null; nome: string }> {
+      const [conhecida] = await sql`select a.id, a.nome from campanhas c join anunciantes a on a.id = c.anunciante_id where c.id = ${r.campanha.id}`;
+      if (conhecida) return conhecida as any;
+      const nome = clienteDaCampanha(r.campanha.nome);
+      const outras = await sql`select c.nome as campanha, a.id, a.nome from campanhas c join anunciantes a on a.id = c.anunciante_id`;
+      const mesma = outras.find((c) => semAcento(clienteDaCampanha(c.campanha)) === semAcento(nome));
+      if (mesma) return { id: mesma.id, nome: mesma.nome };
+      const [porNome] = (await sql`select id, nome from anunciantes`).filter((a) => semAcento(a.nome) === semAcento(nome));
+      return porNome ? { id: porNome.id, nome: porNome.nome } : { id: null, nome };
+    }
+    admin.post('/veiculacao/ler', async (req) => {
+      const r = await pdfDoCorpo(req.body);
+      const [ja] = await sql`select 1 from exibicoes where campanha_id = ${r.campanha.id} and dia between ${r.inicio} and ${r.fim} limit 1`;
+      return { campanha: r.campanha, inicio: r.inicio, fim: r.fim, emissao: r.emissao, total: r.total, cliente: await clienteDoPdf(r), ja_importado: Boolean(ja), terminais: await terminaisDo(r) };
+    });
+    admin.post('/veiculacao/gravar', {
+      schema: { querystring: { type: 'object', required: ['escolhas'], properties: { escolhas: { type: 'string', maxLength: 5000 }, arquivo: { type: 'string', maxLength: 300 } } } },
+    }, async (req, reply) => {
+      const r = await pdfDoCorpo(req.body);
+      const q = req.query as { escolhas: string; arquivo?: string };
+      let e: { cliente?: unknown; terminais?: Record<string, unknown> } = {};
+      try { e = JSON.parse(q.escolhas) ?? {}; } catch { /* escolhas inválidas: cai na validação abaixo */ }
+      const cliente = typeof e.cliente === 'string' ? e.cliente.trim() : '';
+      if (!cliente || cliente.length > 100) return reply.code(400).send({ erro: 'Informe o nome do cliente (até 100 letras).' });
+      const terminais = await terminaisDo(r);
+      const totens = await sql`select id, nome, terminal from totens`;
+      const novos = new Set<string>();
+      for (const t of terminais) {
+        const escolha = e.terminais?.[t.terminal];
+        if (escolha === 'novo') { novos.add(t.terminal); continue; }
+        if (escolha !== undefined) {
+          const x = totens.find((y) => y.id === escolha);
+          if (!x) return reply.code(400).send({ erro: `O totem escolhido para o terminal ${t.terminal} não existe.` });
+          if (x.terminal && x.terminal !== t.terminal) return reply.code(409).send({ erro: `O totem ${x.nome} já está ligado ao terminal ${x.terminal}.` });
+          t.totem_id = x.id;
+        }
+        if (!t.totem_id) return reply.code(400).send({ erro: `Escolha o totem do terminal ${t.terminal}${t.nome ? ` (${t.nome})` : ''}.` });
+      }
+      const quem = await quemPediu(req);
+      const gravado = await sql.begin(async (tx) => {
+        // Campanha já conhecida continua com o cliente dela; nova vai para o cliente com esse nome (criado se não existe)
+        let [{ anunciante_id: anuncianteId } = { anunciante_id: null }] = await tx`select anunciante_id from campanhas where id = ${r.campanha.id}`;
+        if (!anuncianteId) {
+          const existente = (await tx`select id, nome from anunciantes`).find((a) => semAcento(a.nome) === semAcento(cliente));
+          anuncianteId = existente?.id ?? (await tx`insert into anunciantes (nome) values (${cliente}) returning id`)[0].id;
+        }
+        await tx`insert into campanhas (id, anunciante_id, nome, tipo) values (${r.campanha.id}, ${anuncianteId}, ${r.campanha.nome}, ${r.campanha.tipo})
+          on conflict (id) do update set nome = excluded.nome, tipo = excluded.tipo`;
+        const totemDo = new Map<string, number>();
+        for (const t of terminais) {
+          if (novos.has(t.terminal)) {
+            totemDo.set(t.terminal, (await tx`insert into totens (nome, terminal) values (${t.nome || `Terminal ${t.terminal}`}, ${t.terminal}) returning id`)[0].id);
+          } else {
+            await tx`update totens set terminal = ${t.terminal} where id = ${t.totem_id} and terminal is null`;
+            totemDo.set(t.terminal, t.totem_id!);
+          }
+        }
+        await tx`delete from exibicoes where campanha_id = ${r.campanha.id} and dia between ${r.inicio} and ${r.fim}`;
+        const linhas = r.linhas.map((l) => ({ campanha_id: r.campanha.id, totem_id: totemDo.get(l.terminal), dia: l.dia, quantidade: l.quantidade }));
+        for (let i = 0; i < linhas.length; i += 1000) // dois terminais no mesmo totem: soma
+          await tx`insert into exibicoes ${tx(linhas.slice(i, i + 1000))} on conflict (campanha_id, totem_id, dia) do update set quantidade = exibicoes.quantidade + excluded.quantidade`;
+        await tx`insert into importacoes (campanha_id, inicio, fim, emissao, total, arquivo, quem) values (${r.campanha.id}, ${r.inicio}, ${r.fim}, ${r.emissao}, ${r.total}, ${q.arquivo ?? null}, ${quem})`;
+        return { anunciante_id: anuncianteId as number, campanha_id: r.campanha.id };
+      });
+      return { ok: true, ...gravado, total: r.total };
     });
 
     // Relatório do mês por totem: % do horário de funcionamento no ar, horas e kWh
