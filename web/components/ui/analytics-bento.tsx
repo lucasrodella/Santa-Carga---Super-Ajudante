@@ -249,7 +249,7 @@ function RevenueChart({ series, caption, name, prefix, colors, mono, tip }: { se
   const P = vals.map((v, i) => [14 + (i / (vals.length - 1)) * (W - 66), Y(v)] as [number, number]);
   const d = W ? smooth(P) : "";
   const last = P[P.length - 1];
-  const compact = (v: number) => (v >= 1000 ? (v / 1000).toFixed(step < 1000 ? 1 : 0).replace(".", ",") + " mil" : String(v));
+  const compact = (v: number) => (v >= 1000 ? (v / 1000).toFixed(step < 1000 ? 1 : 0).replace(".", ",") + " mil" : v.toLocaleString("pt-BR", { maximumFractionDigits: 2 })); // somar o passo acumula erro (47.70000000000001)
 
   const move = (e: React.PointerEvent) => {
     const r = (e.currentTarget as SVGRectElement).ownerSVGElement!.getBoundingClientRect();
