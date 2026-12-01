@@ -214,7 +214,8 @@ export async function criarApp() {
     for (const t of await sql`select id, tomada_id, horarios, uf, cidade_ibge from totens where tomada_id is not null`) {
       try {
         const [ultimo] = abrindo ? await sql`select max(em) as em from tomada_eventos where tomada_id = ${t.tomada_id}` : [];
-        const desde = ultimo?.em ? Math.max(Date.now() - 7 * 86400_000, new Date(ultimo.em).getTime() - 3600_000) : Date.now() - 3600_000; // a cada 15 min: 1 h cobre ciclos atrasados
+        // a cada 15 min: 1 h cobre ciclos atrasados. Abrindo com a tomada ainda sem nenhum evento: as últimas 24 h
+        const desde = ultimo?.em ? Math.max(Date.now() - 7 * 86400_000, new Date(ultimo.em).getTime() - 3600_000) : Date.now() - (abrindo ? 86400_000 : 3600_000);
         const h = t.horarios as Horarios | null, fer = feriadosDoTotem(t, feriados);
         for (const ev of await eventosDa(t.tomada_id, desde))
           await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem)

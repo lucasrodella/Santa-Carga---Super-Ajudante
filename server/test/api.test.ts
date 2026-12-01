@@ -188,7 +188,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
         if (!ignora) ligadaAgora = commands[0].value;
         return ok(true);
       }
-      if (u.pathname === '/v2.0/cloud/thing/tomada1/logs') return ok({ logs });
+      if (u.pathname === '/v2.0/cloud/thing/tomada1/logs') return ok({ logs: logs.filter((l) => l.event_time >= Number(u.searchParams.get('start_time'))) });
       res.statusCode = 404;
       res.end('{}');
     });
@@ -336,6 +336,19 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   await app.seguirHorarios();
   const parado = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.map((e: any) => [e.origem, e.ligada, Date.parse(e.em)]);
   assert.deepEqual(parado, [['horario', false, virada + 2000], ['horario', true, virada - 3 * 3600_000]]);
+
+  // Tomada ainda sem nenhum evento gravado: ao abrir, copia mais que 1 h. O ligar da virada (há 2 h) aparece na hora
+  // certa, e não na hora em que o servidor abriu
+  const bd2 = abrirBanco(process.env.BANCO!);
+  await bd2`delete from tomada_eventos where tomada_id = 'tomada1'`;
+  await bd2`update totens set tomada_alvo = false, horarios = ${bd2.json({ dias: semana([[hm(virada), hm(virada + 3 * 3600_000)]]), feriado: null })} where id = ${tela.id}`;
+  await bd2.end();
+  logs = [{ code: 'switch_1', value: 'true', event_time: virada + 1000 }];
+  ligadaAgora = true;
+  await app.copiarHistoricoTomadas(true);
+  await app.seguirHorarios();
+  const semHistorico = (await req('GET', `/api/admin/totens/${tela.id}/tomada`)).body.eventos.map((e: any) => [e.origem, e.ligada, Date.parse(e.em)]);
+  assert.deepEqual(semHistorico, [['horario', true, virada + 1000]]);
 
   // Uma tomada, um totem
   const outra = await parear('Outra');
