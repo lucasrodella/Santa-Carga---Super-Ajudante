@@ -50,29 +50,32 @@ export function Imagens({ anunciante, tipos, imagens, onMudou }: { anunciante?: 
       {tipos.map((tipo) => {
         const lista = imagens.filter((i) => i.tipo === tipo);
         return (
-          <div key={tipo} className="grid gap-2 rounded-[18px] border border-border p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-            <div className="grid gap-2">
-              <div className="text-sm font-medium">{ROTULO[tipo]}</div>
-              {!lista.length && <div className="text-[13px] text-muted-foreground">Nenhuma imagem enviada.</div>}
-              {lista.map((i) => (
-                <div key={i.id} className="flex min-w-0 items-center gap-3">
-                  <Miniatura id={i.id} nome={i.nome} />
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{i.nome}</span>
+          <div key={tipo} className="grid gap-3 rounded-[18px] border border-border p-3 sm:p-4">
+            {/* Cabeçalho: nome do tipo e o botão de enviar na mesma linha; as imagens embaixo, cada uma com os ícones dela */}
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0 text-sm font-medium">{ROTULO[tipo]}</div>
+              <label className="inline-flex shrink-0">
+                <input type="file" accept="image/png,image/jpeg,image/webp" className="peer sr-only" disabled={!!enviando}
+                  onChange={(e) => { enviar(tipo, e.target.files?.[0]); e.target.value = ''; }} />
+                <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border px-3 text-[13px] font-medium transition-colors hover:bg-muted peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-default peer-disabled:opacity-60 [&_svg]:size-3.5">
+                  <Upload aria-hidden /> {enviando === tipo ? 'Enviando…' : lista.length && tipo !== 'outra' ? 'Trocar' : 'Enviar'}
+                </span>
+              </label>
+            </div>
+            {!lista.length && <div className="text-[13px] text-muted-foreground">Nenhuma imagem enviada.</div>}
+            {lista.map((i) => (
+              <div key={i.id} className="flex min-w-0 items-center gap-3">
+                <Miniatura id={i.id} nome={i.nome} />
+                <span className="min-w-0 flex-1 truncate text-[13px]">{i.nome}</span>
+                <span className="flex shrink-0 items-center gap-1">
                   <Button variant="ghost" size="icon-sm" aria-label={`Baixar ${i.nome}`} onClick={() => baixar(`/admin/imagens/${i.id}`, i.nome).catch((e) => setErro(e.message))}><Download /></Button>
                   <Button variant="destrutivo" size="icon-sm" aria-label={`Apagar ${i.nome}`}
                     onClick={async () => { if (await confirmar({ titulo: `Apagar "${i.nome}"?`, mensagem: 'A imagem sai do sistema e da pasta do banco.' })) api(`/admin/imagens/${i.id}`, { method: 'DELETE' }).then(onMudou).catch((e) => setErro(e.message)); }}>
                     <Trash2 />
                   </Button>
-                </div>
-              ))}
-            </div>
-            <label className="inline-flex">
-              <input type="file" accept="image/png,image/jpeg,image/webp" className="peer sr-only" disabled={!!enviando}
-                onChange={(e) => { enviar(tipo, e.target.files?.[0]); e.target.value = ''; }} />
-              <span className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border border-border px-4 text-sm font-medium transition-colors hover:bg-muted peer-focus-visible:ring-2 peer-focus-visible:ring-ring [&_svg]:size-4">
-                <Upload aria-hidden /> {enviando === tipo ? 'Enviando…' : lista.length && tipo !== 'outra' ? 'Trocar' : 'Enviar'}
-              </span>
-            </label>
+                </span>
+              </div>
+            ))}
           </div>
         );
       })}
