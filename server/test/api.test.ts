@@ -768,7 +768,7 @@ test('veiculação: ler, gravar, terminal novo, substituir e totem com exibiçõ
   assert.equal(excluir.body.erro, 'Este totem tem exibições guardadas nos relatórios e não pode ser excluído.');
 });
 
-test('veiculação: relatório do mês e página do cliente', async (t) => {
+test('veiculação: página do cliente', async (t) => {
   const { req, enviar, gravar } = await abrirVeiculacao(t);
   const C: [string, string] = ['0648/93', 'Rel Totem C'], D: [string, string] = ['0648/94', 'Rel Totem D'];
   const id = (n: number) => `BBBBBBBB-0000-0000-0000-00000000000${n}`;
@@ -783,15 +783,6 @@ test('veiculação: relatório do mês e página do cliente', async (t) => {
   const totens = (await req('GET', '/api/admin/totens')).body;
   const tc = totens.find((x: any) => x.nome === 'Rel Totem C').id, td = totens.find((x: any) => x.nome === 'Rel Totem D').id;
 
-  assert.equal((await req('GET', '/api/admin/veiculacao?mes=2026-13')).status, 400);
-  const mes = (await req('GET', '/api/admin/veiculacao?mes=2026-09')).body;
-  assert.deepEqual([mes.total, mes.dias], [43, 2]);
-  assert.deepEqual(mes.por_dia, [{ dia: '2026-09-01', quantidade: 31 }, { dia: '2026-09-02', quantidade: 12 }]);
-  assert.deepEqual(mes.clientes, [
-    { id: gx.anunciante_id, nome: 'Rel Cliente X', total: 36, por_totem: { [tc]: 16, [td]: 20 } },
-    { id: gy.anunciante_id, nome: 'Rel Cliente Y', total: 7, por_totem: { [td]: 7 } },
-  ]);
-  assert.deepEqual(mes.totens, [{ id: td, nome: 'Rel Totem D', total: 27, clientes: 2 }, { id: tc, nome: 'Rel Totem C', total: 16, clientes: 1 }]);
   assert.ok((await req('GET', '/api/admin/clientes')).body.some((c: any) => c.id === gy.anunciante_id && c.nome === 'Rel Cliente Y'));
 
   const cx = (await req('GET', `/api/admin/clientes/${gx.anunciante_id}?mes=2026-09`)).body;
@@ -803,11 +794,48 @@ test('veiculação: relatório do mês e página do cliente', async (t) => {
   assert.equal((await req('GET', '/api/admin/clientes/999999?mes=2026-09')).status, 404);
 
   // Renomear: o nome novo vale para os próximos PDFs das campanhas dele; nome de outro cliente é recusado
-  assert.equal((await req('PUT', `/api/admin/clientes/${gx.anunciante_id}`, { nome: 'Rel Cliente X Ltda' })).status, 200);
+  assert.equal((await req('PUT', `/api/admin/clientes/${gx.anunciante_id}`, { nome: 'Rel Cliente X Ltda', cliente: true, parceiro: false })).status, 200);
   assert.equal((await enviar('ler', x1)).body.cliente.nome, 'Rel Cliente X Ltda');
-  const repetido = await req('PUT', `/api/admin/clientes/${gy.anunciante_id}`, { nome: 'rel cliente x ltda' });
+  const repetido = await req('PUT', `/api/admin/clientes/${gy.anunciante_id}`, { nome: 'rel cliente x ltda', cliente: true, parceiro: false });
   assert.equal(repetido.status, 409);
-  assert.equal(repetido.body.erro, 'Já existe um cliente com esse nome.');
+  assert.equal(repetido.body.erro, 'Já existe um cadastro com esse nome.');
+});
+
+test('cadastro de empresas: criar, editar, marcas e excluir', async (t) => {
+  const { req, gravar } = await abrirVeiculacao(t);
+  const p = await req('POST', '/api/admin/clientes', { nome: 'Emp Parceira', cliente: false, parceiro: true });
+  assert.equal(p.status, 200);
+  const c = await req('POST', '/api/admin/clientes', { nome: ' Emp Cliente ', cliente: true, parceiro: false, whatsapp: '(18) 99999-0000', email: 'a@b.com', documento: '' });
+  assert.equal(c.status, 200);
+  const lista = (await req('GET', '/api/admin/clientes')).body;
+  assert.deepEqual(lista.find((x: any) => x.id === c.body.id), { id: c.body.id, nome: 'Emp Cliente', cliente: true, parceiro: false, documento: null, responsavel: null,
+    whatsapp: '(18) 99999-0000', email: 'a@b.com', endereco: null, observacoes: null, totens: 0, total: 0 });
+  assert.deepEqual(['cliente', 'parceiro'].map((k) => lista.find((x: any) => x.id === p.body.id)[k]), [false, true]);
+
+  const repetido = await req('POST', '/api/admin/clientes', { nome: 'emp clientê', cliente: true, parceiro: false });
+  assert.equal(repetido.status, 409);
+  assert.equal(repetido.body.erro, 'Já existe um cadastro com esse nome.');
+  const semMarca = await req('POST', '/api/admin/clientes', { nome: 'Emp Sem Marca', cliente: false, parceiro: false });
+  assert.equal(semMarca.status, 400);
+  assert.equal(semMarca.body.erro, 'Marque se é cliente, parceiro ou os dois.');
+
+  // Editar substitui o cadastro inteiro
+  assert.equal((await req('PUT', `/api/admin/clientes/${c.body.id}`, { nome: 'Emp Cliente', cliente: true, parceiro: false, endereco: 'Rua A, 1', observacoes: 'Paga em dia' })).status, 200);
+  const ed = (await req('GET', `/api/admin/clientes/${c.body.id}?mes=2026-10`)).body;
+  assert.deepEqual([ed.endereco, ed.observacoes, ed.whatsapp, ed.totens], ['Rua A, 1', 'Paga em dia', null, []]);
+  assert.equal((await req('PUT', `/api/admin/clientes/${p.body.id}`, { nome: 'EMP CLIENTE', cliente: false, parceiro: true })).status, 409);
+  assert.equal((await req('PUT', '/api/admin/clientes/999999', { nome: 'Emp Ninguém', cliente: true, parceiro: false })).status, 404);
+
+  assert.equal((await req('DELETE', `/api/admin/clientes/${c.body.id}`)).status, 200);
+  assert.ok(!(await req('GET', '/api/admin/clientes')).body.some((x: any) => x.id === c.body.id));
+
+  // Com campanha gravada: aparece o total do mês e não pode ser excluída
+  const g = (await gravar(relatorioFalso({ id: 'CCCCCCCC-0000-0000-0000-000000000001', campanha: 'Emp Anunciante - Anúncio', dias: [{ dia: '01/10/2026', linhas: [['0648/81', 'Emp Totem', 5]] }] }),
+    { cliente: 'Emp Anunciante', terminais: { '0648/81': 'novo' } })).body;
+  assert.equal((await req('GET', '/api/admin/clientes?mes=2026-10')).body.find((x: any) => x.id === g.anunciante_id).total, 5);
+  const excluir = await req('DELETE', `/api/admin/clientes/${g.anunciante_id}`);
+  assert.equal(excluir.status, 409);
+  assert.equal(excluir.body.erro, 'Esta empresa tem campanhas gravadas nos relatórios e não pode ser excluída.');
 });
 
 test('imagens: enviar, baixar, trocar o logo e apagar', async (t) => {

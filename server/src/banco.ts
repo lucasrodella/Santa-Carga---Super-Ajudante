@@ -8,7 +8,7 @@ import path from 'node:path';
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 // shortcut: tipos por nome de coluna (o SQLite não guarda boolean nem jsonb); coluna nova desses tipos entra aqui
 const COLUNAS_JSON = new Set(['horarios', 'tomada_pedido', 'valor']);
-const COLUNAS_BOOL = new Set(['tomada_alvo', 'tomada_conferida', 'online', 'ligada', 'no_ar', 'tem']);
+const COLUNAS_BOOL = new Set(['tomada_alvo', 'tomada_conferida', 'online', 'ligada', 'no_ar', 'tem', 'cliente', 'parceiro']);
 
 class Json { valor: unknown; constructor(valor: unknown) { this.valor = valor; } }
 class Trecho { texto: string; valores: unknown[]; constructor(texto: string, valores: unknown[]) { this.texto = texto; this.valores = valores; } }

@@ -60,6 +60,13 @@ export async function criarApp() {
   // Coluna que veio depois do banco criado: código do terminal na Santa Carga ('0648/02'), um por totem
   if (!(await sql`select 1 from pragma_table_info('totens') where name = 'terminal'`).length) await sql.unsafe('alter table totens add column terminal text');
   await sql.unsafe('create unique index if not exists totens_terminal on totens (terminal)');
+  // Cadastro de empresas (cliente e/ou parceiro, só contato) e o parceiro onde fica cada totem
+  const colunas = async (t: string) => new Set((await sql`select name from pragma_table_info(${t})`).map((c) => c.name));
+  const emAnunciantes = await colunas('anunciantes');
+  for (const [c, tipo] of [['cliente', 'int not null default 1'], ['parceiro', 'int not null default 0'], ['documento', 'text'], ['responsavel', 'text'],
+    ['whatsapp', 'text'], ['email', 'text'], ['endereco', 'text'], ['observacoes', 'text']])
+    if (!emAnunciantes.has(c)) await sql.unsafe(`alter table anunciantes add column ${c} ${tipo}`);
+  if (!(await colunas('totens')).has('parceiro_id')) await sql.unsafe('alter table totens add column parceiro_id int references anunciantes(id) on delete set null');
 
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test', logController: new LogsEmPortugues() });
   app.addHook('onClose', () => sql.end());
@@ -668,43 +675,49 @@ export async function criarApp() {
       return { ok: true, ...gravado, total: r.total };
     });
 
-    // Relatório de veiculação do mês: total, por dia, por cliente e por totem
-    const mesValido = { type: 'object', required: ['mes'], properties: { mes: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' } } };
+    const formatoMes = { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' };
+    const mesValido = { type: 'object', required: ['mes'], properties: { mes: formatoMes } };
     const diasDoMes = (mes: string) => [`${mes}-01`, `${mes}-31`]; // dia é texto AAAA-MM-DD: o dia 31 cobre qualquer mês
-    admin.get('/veiculacao', { schema: { querystring: mesValido } }, async (req) => {
-      const [de, ate] = diasDoMes((req.query as { mes: string }).mes);
-      const linhas = await sql`select e.dia, e.quantidade, e.totem_id, t.nome as totem, a.id as cliente_id, a.nome as cliente
-        from exibicoes e join campanhas c on c.id = e.campanha_id join anunciantes a on a.id = c.anunciante_id join totens t on t.id = e.totem_id
-        where e.dia between ${de} and ${ate}`;
-      const dias = new Map<string, number>();
-      const clientes = new Map<number, { id: number; nome: string; total: number; por_totem: Record<number, number> }>();
-      const totens = new Map<number, { id: number; nome: string; total: number; ids: Set<number> }>();
-      for (const l of linhas) {
-        dias.set(l.dia, (dias.get(l.dia) ?? 0) + l.quantidade);
-        const c = clientes.get(l.cliente_id) ?? { id: l.cliente_id, nome: l.cliente, total: 0, por_totem: {} };
-        c.total += l.quantidade;
-        c.por_totem[l.totem_id] = (c.por_totem[l.totem_id] ?? 0) + l.quantidade;
-        clientes.set(c.id, c);
-        const t = totens.get(l.totem_id) ?? { id: l.totem_id, nome: l.totem, total: 0, ids: new Set<number>() };
-        t.total += l.quantidade;
-        t.ids.add(l.cliente_id);
-        totens.set(t.id, t);
-      }
-      return {
-        total: linhas.reduce((s, l) => s + l.quantidade, 0), dias: dias.size,
-        por_dia: [...dias].sort(([a], [b]) => a.localeCompare(b)).map(([dia, quantidade]) => ({ dia, quantidade })),
-        clientes: [...clientes.values()].sort((a, b) => b.total - a.total),
-        totens: [...totens.values()].sort((a, b) => b.total - a.total).map(({ ids, ...t }) => ({ ...t, clientes: ids.size })),
-      };
-    });
 
-    // Clientes (anunciantes): lista, página do cliente no mês e renomear
-    admin.get('/clientes', async () => sql`select id, nome from anunciantes order by nome`);
+    // Cadastro de empresas (tabela anunciantes): cliente que anuncia e/ou parceiro onde ficam os totens; só contato
+    const texto = (max: number) => ({ type: 'string', maxLength: max });
+    const empresa = {
+      type: 'object', required: ['nome', 'cliente', 'parceiro'], additionalProperties: false,
+      properties: { nome: { type: 'string', minLength: 1, maxLength: 100 }, cliente: { type: 'boolean' }, parceiro: { type: 'boolean' }, documento: texto(200),
+        responsavel: texto(200), whatsapp: texto(200), email: texto(200), endereco: texto(200), observacoes: texto(2000) },
+    };
+    type Empresa = { nome: string; cliente: boolean; parceiro: boolean } & Record<'documento' | 'responsavel' | 'whatsapp' | 'email' | 'endereco' | 'observacoes', string | undefined>;
+    /** Confere o cadastro (marca e nome sem repetir) e devolve os valores a gravar, ou o erro já respondido. */
+    async function conferirEmpresa(b: Empresa, reply: any, outroQue: number | null) {
+      const nome = b.nome.trim();
+      if (!nome) return reply.code(400).send({ erro: 'Informe o nome.' });
+      if (!b.cliente && !b.parceiro) return reply.code(400).send({ erro: 'Marque se é cliente, parceiro ou os dois.' });
+      if ((await sql`select nome from anunciantes where id is not ${outroQue}`).some((a) => semAcento(a.nome) === semAcento(nome)))
+        return reply.code(409).send({ erro: 'Já existe um cadastro com esse nome.' });
+      const v = (k: keyof Empresa) => (b[k] as string | undefined)?.trim() || null;
+      return { nome, cliente: b.cliente, parceiro: b.parceiro, documento: v('documento'), responsavel: v('responsavel'), whatsapp: v('whatsapp'),
+        email: v('email'), endereco: v('endereco'), observacoes: v('observacoes') };
+    }
+    admin.get('/clientes', { schema: { querystring: { type: 'object', properties: { mes: formatoMes } } } }, async (req) => {
+      const mes = (req.query as { mes?: string }).mes;
+      const [de, ate] = mes ? diasDoMes(mes) : ['', ''];
+      return sql`select a.id, a.nome, a.cliente, a.parceiro, a.documento, a.responsavel, a.whatsapp, a.email, a.endereco, a.observacoes,
+          (select count(*) from totens t where t.parceiro_id = a.id) as totens,
+          (select coalesce(sum(e.quantidade), 0) from exibicoes e join campanhas c on c.id = e.campanha_id where c.anunciante_id = a.id and e.dia between ${de} and ${ate}) as total
+        from anunciantes a order by nome`;
+    });
+    admin.post('/clientes', { schema: { body: empresa } }, async (req, reply) => {
+      const e = await conferirEmpresa(req.body as Empresa, reply, null);
+      if (reply.sent) return e;
+      const [nova] = await sql`insert into anunciantes ${sql([e])} returning id`;
+      return { id: nova.id };
+    });
     admin.get('/clientes/:id', { schema: { params: id, querystring: mesValido } }, async (req, reply) => {
       const clienteId = (req.params as any).id;
       const [de, ate] = diasDoMes((req.query as { mes: string }).mes);
-      const [cliente] = await sql`select id, nome from anunciantes where id = ${clienteId}`;
+      const [cliente] = await sql`select id, nome, cliente, parceiro, documento, responsavel, whatsapp, email, endereco, observacoes from anunciantes where id = ${clienteId}`;
       if (!cliente) return reply.code(404).send({ erro: 'Cliente não encontrado' });
+      cliente.totens = await sql`select id, nome from totens where parceiro_id = ${clienteId} order by nome`;
       const [linhas, historico, imagens] = await Promise.all([
         sql`select e.dia, e.quantidade, e.totem_id, t.nome as totem, c.id as campanha_id, c.nome as campanha
           from exibicoes e join campanhas c on c.id = e.campanha_id join totens t on t.id = e.totem_id
@@ -739,15 +752,24 @@ export async function criarApp() {
       const anexos = imagens.sort((a, b) => ordem.indexOf(a.tipo) - ordem.indexOf(b.tipo) || a.id - b.id);
       return { prompt: promptDaImagem({ cliente: cliente.nome, mes, totens: totens as any, anexos: anexos as any }), anexos };
     });
-    admin.put('/clientes/:id', {
-      schema: { params: id, body: { type: 'object', required: ['nome'], additionalProperties: false, properties: { nome: { type: 'string', minLength: 1, maxLength: 100 } } } },
-    }, async (req, reply) => {
-      const clienteId = (req.params as any).id, nome = (req.body as { nome: string }).nome.trim();
-      if (!nome) return reply.code(400).send({ erro: 'Informe o nome do cliente.' });
-      if ((await sql`select id, nome from anunciantes where id <> ${clienteId}`).some((a) => semAcento(a.nome) === semAcento(nome)))
-        return reply.code(409).send({ erro: 'Já existe um cliente com esse nome.' });
-      const r = await sql`update anunciantes set nome = ${nome} where id = ${clienteId} returning id`;
-      return r.length ? { ok: true } : reply.code(404).send({ erro: 'Cliente não encontrado' });
+    admin.put('/clientes/:id', { schema: { params: id, body: empresa } }, async (req, reply) => {
+      const clienteId = (req.params as any).id;
+      if (!(await sql`select 1 from anunciantes where id = ${clienteId}`).length) return reply.code(404).send({ erro: 'Cliente não encontrado' });
+      const e = await conferirEmpresa(req.body as Empresa, reply, clienteId);
+      if (reply.sent) return e;
+      if (!e.parceiro && (await sql`select 1 from totens where parceiro_id = ${clienteId} limit 1`).length)
+        return reply.code(409).send({ erro: 'Esta empresa tem totens. Tire os totens dela antes.' });
+      await sql`update anunciantes set ${sql(e)} where id = ${clienteId}`;
+      return { ok: true };
+    });
+    admin.delete('/clientes/:id', { schema: { params: id } }, async (req, reply) => {
+      const clienteId = (req.params as any).id;
+      if ((await sql`select 1 from campanhas where anunciante_id = ${clienteId} limit 1`).length)
+        return reply.code(409).send({ erro: 'Esta empresa tem campanhas gravadas nos relatórios e não pode ser excluída.' });
+      const imagens = await sql`select id, arquivo from imagens where anunciante_id = ${clienteId}`;
+      await sql`delete from anunciantes where id = ${clienteId}`; // os totens dela ficam sem parceiro
+      for (const img of imagens) rmSync(path.join(PASTA_IMAGENS, img.arquivo), { force: true });
+      return { ok: true };
     });
 
     // Imagens do prompt do Google Flow: o arquivo fica em <pasta do banco>/imagens (o Drive faz o backup), o registro no banco.
