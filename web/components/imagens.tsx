@@ -2,10 +2,13 @@
 // Imagens do prompt do Google Flow: logo e outras do cliente, ou mascote e referência de estilo (gerais).
 import { useEffect, useState } from 'react';
 import { Download, ImageIcon, Trash2, Upload } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Erro } from '@/components/ui/card';
 import { confirmar } from '@/components/ui/confirmar';
 import { api, arquivo, baixar } from '@/lib/api';
+
+const TIPOS = ['image/png', 'image/jpeg', 'image/webp'];
 
 export type Imagem = { id: number; tipo: string; nome: string };
 export const ROTULO: Record<string, string> = { logo: 'Logo do cliente', mascote: 'Mascote da Santa Carga', referencia: 'Referência de estilo', outra: 'Outra imagem do cliente' };
@@ -29,14 +32,20 @@ export function Miniatura({ id, nome }: { id: number; nome: string }) {
 export function Imagens({ anunciante, tipos, imagens, onMudou }: { anunciante?: number; tipos: string[]; imagens: Imagem[]; onMudou: () => void }) {
   const [erro, setErro] = useState('');
   const [enviando, setEnviando] = useState('');
+  const [arrastando, setArrastando] = useState('');
 
-  async function enviar(tipo: string, f: File | undefined) {
-    if (!f) return;
+  // Escolhidas ou arrastadas: "outra" aceita várias; logo, mascote e referência ficam com a última
+  async function enviar(tipo: string, arquivos: FileList | null | undefined) {
+    const lista = Array.from(arquivos ?? []);
+    if (!lista.length) return;
     setErro('');
+    if (lista.some((f) => !TIPOS.includes(f.type))) return setErro('Envie só imagens PNG, JPG ou WEBP.');
     setEnviando(tipo);
-    const nome = f.name.replace(/\.[^.]+$/, '').slice(0, 100) || ROTULO[tipo];
     try {
-      await api(`/admin/imagens?tipo=${tipo}&nome=${encodeURIComponent(nome)}${anunciante ? `&anunciante_id=${anunciante}` : ''}`, { method: 'POST', body: f });
+      for (const f of tipo === 'outra' ? lista : lista.slice(-1)) {
+        const nome = f.name.replace(/\.[^.]+$/, '').slice(0, 100) || ROTULO[tipo];
+        await api(`/admin/imagens?tipo=${tipo}&nome=${encodeURIComponent(nome)}${anunciante ? `&anunciante_id=${anunciante}` : ''}`, { method: 'POST', body: f });
+      }
       onMudou();
     } catch (e: any) {
       setErro(e.message);
@@ -51,18 +60,7 @@ export function Imagens({ anunciante, tipos, imagens, onMudou }: { anunciante?: 
         const lista = imagens.filter((i) => i.tipo === tipo);
         return (
           <div key={tipo} className="grid gap-3 rounded-[18px] border border-border p-3 sm:p-4">
-            {/* Cabeçalho: nome do tipo e o botão de enviar na mesma linha; as imagens embaixo, cada uma com os ícones dela */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0 text-sm font-medium">{ROTULO[tipo]}</div>
-              <label className="inline-flex shrink-0">
-                <input type="file" accept="image/png,image/jpeg,image/webp" className="peer sr-only" disabled={!!enviando}
-                  onChange={(e) => { enviar(tipo, e.target.files?.[0]); e.target.value = ''; }} />
-                <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border px-3 text-[13px] font-medium transition-colors hover:bg-muted peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:cursor-default peer-disabled:opacity-60 [&_svg]:size-3.5">
-                  <Upload aria-hidden /> {enviando === tipo ? 'Enviando…' : lista.length && tipo !== 'outra' ? 'Trocar' : 'Enviar'}
-                </span>
-              </label>
-            </div>
-            {!lista.length && <div className="text-[13px] text-muted-foreground">Nenhuma imagem enviada.</div>}
+            <div className="min-w-0 text-sm font-medium">{ROTULO[tipo]}</div>
             {lista.map((i) => (
               <div key={i.id} className="flex min-w-0 items-center gap-3">
                 <Miniatura id={i.id} nome={i.nome} />
@@ -76,6 +74,20 @@ export function Imagens({ anunciante, tipos, imagens, onMudou }: { anunciante?: 
                 </span>
               </div>
             ))}
+            {/* Igual ao envio dos PDFs: clicar escolhe o arquivo, ou arrastar para cá */}
+            <label
+              onDragOver={(e) => { e.preventDefault(); setArrastando(tipo); }}
+              onDragLeave={() => setArrastando('')}
+              onDrop={(e) => { e.preventDefault(); setArrastando(''); if (!enviando) enviar(tipo, e.dataTransfer.files); }}
+              className={cn('grid cursor-pointer place-items-center gap-1.5 rounded-[14px] border border-dashed border-border px-4 py-5 text-center text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring',
+                arrastando === tipo && 'border-foreground/40 bg-muted/60', enviando && 'pointer-events-none opacity-60')}>
+              <Upload className="size-5" aria-hidden />
+              <span>
+                {enviando === tipo ? 'Enviando…' : <><strong className="font-medium text-foreground">{lista.length && tipo !== 'outra' ? 'Trocar a imagem' : tipo === 'outra' ? 'Escolha as imagens' : 'Escolha a imagem'}</strong> ou arraste para cá</>}
+              </span>
+              <input type="file" accept={TIPOS.join(',')} multiple={tipo === 'outra'} className="sr-only" disabled={!!enviando}
+                onChange={(e) => { enviar(tipo, e.target.files); e.target.value = ''; }} />
+            </label>
           </div>
         );
       })}
