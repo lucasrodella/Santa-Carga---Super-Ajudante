@@ -128,7 +128,7 @@ export default function Configuracoes() {
       <Card>
         <CardTitle>Imagem do relatório</CardTitle>
         <CardDescription className="mt-1">
-          Vão em todo prompt do Google Flow, de todos os clientes: o mascote da Santa Carga e uma arte pronta como referência de estilo. O logo de cada cliente fica na página dele, em Relatórios.
+          Vão em todo prompt do Google Flow, de todos os clientes: o mascote da Santa Carga e uma arte pronta como referência de estilo. O logo de cada empresa fica na página dela, em Clientes.
         </CardDescription>
         <div className="mt-4"><Imagens tipos={['mascote', 'referencia']} imagens={imagens} onMudou={recarregarImagens} /></div>
       </Card>

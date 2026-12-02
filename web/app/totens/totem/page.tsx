@@ -2,11 +2,11 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Clock, Gauge, MapPin, Pencil, Trash2 } from 'lucide-react';
+import { ArrowLeft, Building2, Check, Clock, Gauge, MapPin, Pencil, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { confirmar } from '@/components/ui/confirmar';
 import { Card, CardDescription, CardTitle, Erro } from '@/components/ui/card';
-import { Field, Input } from '@/components/ui/input';
+import { Field, Input, Select } from '@/components/ui/input';
 import { AlertasTotem, ConsumoTotem } from '@/components/consumo-totem';
 import { HorarioTotem } from '@/components/horario-totem';
 import { TomadaTotem } from '@/components/tomada-totem';
@@ -21,6 +21,7 @@ export default function PaginaDoTotem() {
   const [versao, setVersao] = useState(0); // horário salvo: a tomada recarrega e mostra a gravação na Tuya
   const [aviso, setAviso] = useState('');
   const [erro, setErro] = useState('');
+  const [parceiros, setParceiros] = useState<{ id: number; nome: string; parceiro: boolean }[]>([]);
   const router = useRouter();
 
   // A lista já traz tudo do totem (horário, cidade, tomada)
@@ -38,7 +39,7 @@ export default function PaginaDoTotem() {
     e.preventDefault();
     setErro('');
     try {
-      await api(`/admin/totens/${id}`, { method: 'PUT', json: { nome: editando.nome, local: editando.local ?? '', limite_w: Number(editando.limite_w) } });
+      await api(`/admin/totens/${id}`, { method: 'PUT', json: { nome: editando.nome, local: editando.local ?? '', limite_w: Number(editando.limite_w), parceiro_id: editando.parceiro_id ?? null } });
       setEditando(null);
       setAviso('Dados salvos.');
       await carregar(id);
@@ -71,9 +72,15 @@ export default function PaginaDoTotem() {
         <Card className="overflow-hidden p-0 sm:p-0">
           <div className="px-5 py-4 sm:px-6">
             {editando ? (
-              <form onSubmit={salvarEdicao} className="grid gap-3 sm:grid-cols-[1fr_1fr_180px_auto] sm:items-end">
+              <form onSubmit={salvarEdicao} className="grid gap-3 sm:grid-cols-2 sm:items-end lg:grid-cols-[1fr_1fr_1fr_160px_auto]">
                 <Field label="Nome"><Input required maxLength={100} value={editando.nome} onChange={(e) => setEditando({ ...editando, nome: e.target.value })} autoFocus /></Field>
                 <Field label="Local"><Input maxLength={200} placeholder="Rua, bairro" value={editando.local ?? ''} onChange={(e) => setEditando({ ...editando, local: e.target.value })} /></Field>
+                <Field label="Parceiro (onde fica)">
+                  <Select value={editando.parceiro_id ? String(editando.parceiro_id) : ''} onChange={(e) => setEditando({ ...editando, parceiro_id: e.target.value ? Number(e.target.value) : null })}>
+                    <option value="">Nenhum</option>
+                    {parceiros.filter((x) => x.parceiro).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+                  </Select>
+                </Field>
                 <Field label="Limite de consumo (W)">
                   <Input type="number" required min={0} max={1000} step={0.1} inputMode="decimal" className="num" value={editando.limite_w} onChange={(e) => setEditando({ ...editando, limite_w: e.target.value })} />
                 </Field>
@@ -86,9 +93,14 @@ export default function PaginaDoTotem() {
               <>
                 <div className="flex flex-wrap items-center gap-2">
                   <CardTitle>{totem.nome}</CardTitle>
+                  {totem.parceiro_id && (
+                    <Link href={`/clientes/empresa?id=${totem.parceiro_id}`} className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground hover:text-foreground hover:underline">
+                      <Building2 className="size-3.5" aria-hidden />{totem.parceiro_nome}
+                    </Link>
+                  )}
                   {totem.local && <span className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground"><MapPin className="size-3.5" aria-hidden />{totem.local}</span>}
                   <div className="ml-auto flex gap-1">
-                    <Button variant="ghost" size="icon-sm" aria-label="Editar o totem" onClick={() => { setAviso(''); setEditando({ ...totem }); }}><Pencil /></Button>
+                    <Button variant="ghost" size="icon-sm" aria-label="Editar o totem" onClick={() => { setAviso(''); setEditando({ ...totem }); api('/admin/clientes').then(setParceiros).catch((e) => setErro(e.message)); }}><Pencil /></Button>
                     <Button variant="destrutivo" size="icon-sm" aria-label="Excluir o totem" onClick={excluir}><Trash2 /></Button>
                   </div>
                 </div>

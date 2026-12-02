@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { ChevronRight, MapPin, MonitorPlay, Moon, Pencil, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Building2, ChevronRight, MapPin, MonitorPlay, Moon, Pencil, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { confirmar } from '@/components/ui/confirmar';
 import { Card, CardDescription, CardTitle, Erro, Vazio } from '@/components/ui/card';
@@ -64,7 +64,7 @@ export default function Totens() {
   const termo = busca.trim().toLowerCase();
   const lista = totens
     .filter((t) => filtro === 0 || (filtro === 1 ? online(t) : offline(t)))
-    .filter((t) => !termo || `${t.nome} ${t.local ?? ''}`.toLowerCase().includes(termo));
+    .filter((t) => !termo || `${t.nome} ${t.local ?? ''} ${t.parceiro_nome ?? ''}`.toLowerCase().includes(termo));
 
   return (
     <div className="grid gap-4">
@@ -135,6 +135,7 @@ export default function Totens() {
                 ) : (
                   <div className="min-w-0 flex-1">
                     <Link href={`/totens/totem?id=${t.id}`} onClick={(e) => e.stopPropagation()} className="block truncate rounded-md text-[15px] font-semibold tracking-[-0.02em] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{t.nome}</Link>
+                    {t.parceiro_nome && <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground"><Building2 className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{t.parceiro_nome}</span></div>}
                     {t.local && <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground"><MapPin className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{t.local}</span></div>}
                   </div>
                 )}
