@@ -437,8 +437,9 @@ export async function criarApp() {
     const id = { type: 'object', properties: { id: { type: 'integer' } } };
     // Totens
     admin.get('/totens', async (req) => {
-      const totens = await sql`select id, nome, local, horarios, uf, cidade, cidade_ibge, tomada_id, limite_w, problema, problema_desde
-        from totens order by nome`;
+      const totens = await sql`select t.id, t.nome, t.local, t.horarios, t.uf, t.cidade, t.cidade_ibge, t.tomada_id, t.limite_w, t.problema, t.problema_desde,
+          t.parceiro_id, a.nome as parceiro_nome
+        from totens t left join anunciantes a on a.id = t.parceiro_id order by t.nome`;
       const feriados = await sql`select data, escopo from feriados where data between ${diaBR(-1)} and ${diaBR()}`;
       // Consumo das tomadas: uma chamada para todas
       const ids = totens.map((t) => t.tomada_id).filter(Boolean);
@@ -454,7 +455,8 @@ export async function criarApp() {
 
     const totem = {
       type: 'object', required: ['nome'], additionalProperties: false,
-      properties: { nome: { type: 'string', minLength: 1, maxLength: 100 }, local: { type: 'string', maxLength: 200 }, limite_w: { type: 'number', minimum: 0, maximum: 1000 } },
+      properties: { nome: { type: 'string', minLength: 1, maxLength: 100 }, local: { type: 'string', maxLength: 200 }, limite_w: { type: 'number', minimum: 0, maximum: 1000 },
+        parceiro_id: { type: ['integer', 'null'] } },
     };
     admin.post('/totens', { schema: { body: totem } }, async (req) => {
       const b = req.body as { nome: string; local?: string; limite_w?: number };
@@ -462,7 +464,11 @@ export async function criarApp() {
       return { id: t.id };
     });
     admin.put('/totens/:id', { schema: { params: id, body: totem } }, async (req, reply) => {
-      const b = req.body as { nome: string; local?: string; limite_w?: number };
+      const b = req.body as { nome: string; local?: string; limite_w?: number; parceiro_id?: number | null };
+      if (b.parceiro_id != null && !(await sql`select 1 from anunciantes where id = ${b.parceiro_id} and parceiro`).length)
+        return reply.code(400).send({ erro: 'Escolha um parceiro do cadastro.' });
+      // Sem o campo, o parceiro continua o mesmo
+      if (b.parceiro_id !== undefined) await sql`update totens set parceiro_id = ${b.parceiro_id} where id = ${(req.params as any).id}`;
       const r = await sql`update totens set nome = ${b.nome.trim()}, local = ${b.local?.trim() || null}, limite_w = coalesce(${b.limite_w ?? null}, limite_w)
         where id = ${(req.params as any).id} returning id`;
       return r.length ? { ok: true } : reply.code(404).send({ erro: 'Totem não encontrado' });
@@ -628,10 +634,14 @@ export async function criarApp() {
     }, async (req, reply) => {
       const r = await pdfDoCorpo(req.body);
       const q = req.query as { escolhas: string; arquivo?: string };
-      let e: { cliente?: unknown; terminais?: Record<string, unknown> } = {};
+      let e: { cliente?: unknown; cliente_id?: unknown; terminais?: Record<string, unknown> } = {};
       try { e = JSON.parse(q.escolhas) ?? {}; } catch { /* escolhas inválidas: cai na validação abaixo */ }
+      // Cadastro escolhido pelo id, ou o nome de um cadastro novo (ou de mesmo nome)
+      const escolhido = e.cliente_id === undefined ? null : Number.isInteger(e.cliente_id) ? e.cliente_id as number : NaN;
+      if (escolhido !== null && !(await sql`select 1 from anunciantes where id = ${escolhido}`).length)
+        return reply.code(400).send({ erro: 'O cadastro escolhido não existe.' });
       const cliente = typeof e.cliente === 'string' ? e.cliente.trim() : '';
-      if (!cliente || cliente.length > 100) return reply.code(400).send({ erro: 'Informe o nome do cliente (até 100 letras).' });
+      if (escolhido === null && (!cliente || cliente.length > 100)) return reply.code(400).send({ erro: 'Informe o nome do cliente (até 100 letras).' });
       const terminais = await terminaisDo(r);
       const totens = await sql`select id, nome, terminal from totens`;
       const novos = new Set<string>();
@@ -648,14 +658,16 @@ export async function criarApp() {
       }
       const quem = await quemPediu(req);
       const gravado = await sql.begin(async (tx) => {
-        // Campanha já conhecida continua com o cliente dela; nova vai para o cliente com esse nome (criado se não existe)
-        let [{ anunciante_id: anuncianteId } = { anunciante_id: null }] = await tx`select anunciante_id from campanhas where id = ${r.campanha.id}`;
+        // Cadastro escolhido manda (corrige campanha gravada na empresa errada); pelo nome, campanha já conhecida continua com a dela
+        // e a nova vai para o cadastro com esse nome (criado como cliente se não existe)
+        let [{ anunciante_id: anuncianteId } = { anunciante_id: null }] = escolhido !== null ? [{ anunciante_id: escolhido }]
+          : await tx`select anunciante_id from campanhas where id = ${r.campanha.id}`;
         if (!anuncianteId) {
           const existente = (await tx`select id, nome from anunciantes`).find((a) => semAcento(a.nome) === semAcento(cliente));
           anuncianteId = existente?.id ?? (await tx`insert into anunciantes (nome) values (${cliente}) returning id`)[0].id;
         }
         await tx`insert into campanhas (id, anunciante_id, nome, tipo) values (${r.campanha.id}, ${anuncianteId}, ${r.campanha.nome}, ${r.campanha.tipo})
-          on conflict (id) do update set nome = excluded.nome, tipo = excluded.tipo`;
+          on conflict (id) do update set anunciante_id = excluded.anunciante_id, nome = excluded.nome, tipo = excluded.tipo`;
         const totemDo = new Map<string, number>();
         for (const t of terminais) {
           if (novos.has(t.terminal)) {

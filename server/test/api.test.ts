@@ -838,6 +838,47 @@ test('cadastro de empresas: criar, editar, marcas e excluir', async (t) => {
   assert.equal(excluir.body.erro, 'Esta empresa tem campanhas gravadas nos relatórios e não pode ser excluída.');
 });
 
+test('parceiro do totem e cliente escolhido no envio', async (t) => {
+  const { req, gravar } = await abrirVeiculacao(t);
+  const criar = async (nome: string, cliente: boolean, parceiro: boolean) => (await req('POST', '/api/admin/clientes', { nome, cliente, parceiro })).body.id;
+  const parceira = await criar('Par Parceira', false, true), soCliente = await criar('Par Só Cliente', true, false);
+  const { id: totem } = (await req('POST', '/api/admin/totens', { nome: 'Par Totem' })).body;
+
+  const ligar = (parceiro_id: unknown) => req('PUT', `/api/admin/totens/${totem}`, { nome: 'Par Totem', parceiro_id });
+  assert.equal((await ligar(parceira)).status, 200);
+  assert.deepEqual((({ parceiro_id, parceiro_nome }) => [parceiro_id, parceiro_nome])((await req('GET', '/api/admin/totens')).body.find((x: any) => x.id === totem)), [parceira, 'Par Parceira']);
+  assert.deepEqual((await req('GET', `/api/admin/clientes/${parceira}?mes=2026-10`)).body.totens, [{ id: totem, nome: 'Par Totem' }]);
+  assert.equal((await req('GET', '/api/admin/clientes')).body.find((x: any) => x.id === parceira).totens, 1);
+  // Editar o totem sem o campo mantém o parceiro
+  assert.equal((await req('PUT', `/api/admin/totens/${totem}`, { nome: 'Par Totem', local: 'Entrada' })).status, 200);
+  assert.equal((await req('GET', '/api/admin/totens')).body.find((x: any) => x.id === totem).parceiro_id, parceira);
+  for (const errado of [soCliente, 999999]) {
+    const r = await ligar(errado);
+    assert.equal(r.status, 400);
+    assert.equal(r.body.erro, 'Escolha um parceiro do cadastro.');
+  }
+  // Desmarcar parceiro com totem: recusa; excluir o parceiro: o totem fica sem parceiro
+  const desmarcar = await req('PUT', `/api/admin/clientes/${parceira}`, { nome: 'Par Parceira', cliente: true, parceiro: false });
+  assert.equal(desmarcar.status, 409);
+  assert.equal(desmarcar.body.erro, 'Esta empresa tem totens. Tire os totens dela antes.');
+  assert.equal((await req('DELETE', `/api/admin/clientes/${parceira}`)).status, 200);
+  assert.equal((await req('GET', '/api/admin/totens')).body.find((x: any) => x.id === totem).parceiro_id, null);
+  assert.equal((await ligar(null)).status, 200);
+
+  // Envio: cliente escolhido pelo id; campanha já conhecida passa para a empresa escolhida
+  const pdf = relatorioFalso({ id: 'EEEEEEEE-0000-0000-0000-000000000001', campanha: 'Par Anúncio - Vídeo', dias: [{ dia: '01/10/2026', linhas: [['0648/82', 'Par Totem 2', 3]] }] });
+  const g = await gravar(pdf, { cliente: 'Par Anúncio', terminais: { '0648/82': 'novo' } });
+  assert.equal(g.status, 200);
+  const criado = (await req('GET', '/api/admin/clientes')).body.find((x: any) => x.id === g.body.anunciante_id);
+  assert.deepEqual([criado.nome, criado.cliente, criado.parceiro], ['Par Anúncio', true, false]);
+  const mudou = await gravar(pdf, { cliente_id: soCliente, terminais: {} });
+  assert.deepEqual([mudou.status, mudou.body.anunciante_id], [200, soCliente]);
+  assert.equal((await req('GET', `/api/admin/clientes/${soCliente}?mes=2026-10`)).body.total, 3);
+  const naoExiste = await gravar(pdf, { cliente_id: 999999, terminais: {} });
+  assert.equal(naoExiste.status, 400);
+  assert.equal(naoExiste.body.erro, 'O cadastro escolhido não existe.');
+});
+
 test('imagens: enviar, baixar, trocar o logo e apagar', async (t) => {
   const { app, req, gravar } = await abrirVeiculacao(t);
   const { token } = (await app.inject({ method: 'POST', url: '/api/login', payload: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).json();
