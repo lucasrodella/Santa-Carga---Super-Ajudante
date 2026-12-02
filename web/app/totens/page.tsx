@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Building2, ChevronRight, MapPin, MonitorPlay, Moon, Pencil, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Building2, ChevronRight, MapPin, MonitorPlay, Moon, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { confirmar } from '@/components/ui/confirmar';
 import { Card, CardDescription, CardTitle, Erro, Vazio } from '@/components/ui/card';
@@ -20,7 +20,6 @@ export default function Totens() {
   const [filtro, setFiltro] = useState(0);
   const [busca, setBusca] = useState('');
   const [novo, setNovo] = useState(false);
-  const [editando, setEditando] = useState<any>(null);
   const [erro, setErro] = useState('');
   const router = useRouter();
   const [carregou, setCarregou] = useState(false); // antes da 1ª resposta a lista vazia não quer dizer "nenhum totem"
@@ -54,11 +53,6 @@ export default function Totens() {
     } catch (e: any) {
       setErro(e.message);
     }
-  }
-
-  async function salvarEdicao(e: React.FormEvent) {
-    e.preventDefault();
-    if (await acao(() => api(`/admin/totens/${editando.id}`, { method: 'PUT', json: { nome: editando.nome, local: editando.local ?? '' } }))) setEditando(null);
   }
 
   const termo = busca.trim().toLowerCase();
@@ -116,29 +110,18 @@ export default function Totens() {
         ) : (
           <ul className="m-0 list-none divide-y divide-border p-0">
             {lista.map((t) => (
-              <li key={t.id} onClick={() => editando?.id !== t.id && router.push(`/totens/totem?id=${t.id}`)} className="cursor-pointer grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 px-5 py-4 transition-colors hover:bg-muted/30 sm:flex sm:gap-x-5 sm:px-6">
+              <li key={t.id} onClick={() => router.push(`/totens/totem?id=${t.id}`)} className="cursor-pointer grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 px-5 py-4 transition-colors hover:bg-muted/30 sm:flex sm:gap-x-5 sm:px-6">
                 <span className="relative grid size-11 place-items-center rounded-2xl bg-muted text-muted-foreground [&_svg]:size-5">
                   <MonitorPlay aria-hidden />
                   <i className={cn('absolute -right-0.5 -bottom-0.5 size-3 rounded-full ring-2 ring-card',
                     !t.tomada ? 'bg-slate-300 dark:bg-slate-600' : !t.tomada.online ? 'bg-rose-500' : t.tomada.ligada ? 'bg-emerald-500' : 'bg-slate-400')} />
                 </span>
 
-                {editando?.id === t.id ? (
-                  <form onSubmit={salvarEdicao} className="col-span-2 grid min-w-0 flex-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
-                    <Input aria-label="Nome" required maxLength={100} value={editando.nome} onChange={(e) => setEditando({ ...editando, nome: e.target.value })} autoFocus />
-                    <Input aria-label="Local" placeholder="Local" maxLength={200} value={editando.local ?? ''} onChange={(e) => setEditando({ ...editando, local: e.target.value })} />
-                    <div className="flex gap-1">
-                      <Button type="submit" size="sm">Salvar</Button>
-                      <Button type="button" size="sm" variant="ghost" onClick={() => setEditando(null)}>Cancelar</Button>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1">
                     <Link href={`/totens/totem?id=${t.id}`} onClick={(e) => e.stopPropagation()} className="block truncate rounded-md text-[15px] font-semibold tracking-[-0.02em] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">{t.nome}</Link>
                     {t.parceiro_nome && <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground"><Building2 className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{t.parceiro_nome}</span></div>}
                     {t.local && <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground"><MapPin className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{t.local}</span></div>}
-                  </div>
-                )}
+                </div>
 
                 <div className="col-span-2 flex items-center justify-between gap-3 sm:contents">
                   <div className="flex flex-col items-start gap-1 sm:min-w-[190px] sm:items-end">
@@ -158,7 +141,6 @@ export default function Totens() {
                   </div>
 
                   <div className="flex gap-1">
-                    <Button variant="ghost" size="icon-sm" aria-label={`Editar ${t.nome}`} onClick={(e) => { e.stopPropagation(); setEditando({ ...t }); }}><Pencil /></Button>
                     <Button variant="destrutivo" size="icon-sm" aria-label={`Excluir ${t.nome}`}
                       onClick={async (e) => {
                         e.stopPropagation();
