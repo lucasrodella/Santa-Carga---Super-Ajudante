@@ -68,7 +68,13 @@ export default function PaginaDaEmpresa() {
     } catch (e: any) { setErro(e.message); }
   }
   async function copiar() {
-    await navigator.clipboard.writeText(texto);
+    // Pelo Tailscale o painel abre em http: aí o navegador não libera navigator.clipboard, e o jeito é selecionar e copiar
+    if (window.isSecureContext && navigator.clipboard) await navigator.clipboard.writeText(texto);
+    else {
+      const caixa = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt do Google Flow"]');
+      caixa?.select();
+      if (!caixa || !document.execCommand('copy')) throw new Error('cópia recusada');
+    }
     setCopiado(true);
     setTimeout(() => setCopiado(false), 2000);
   }

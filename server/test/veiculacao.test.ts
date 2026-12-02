@@ -56,10 +56,17 @@ test('promptDaImagem: textos exatos, números pt-BR, totens do maior para o meno
     assert.ok(p.includes(t), `faltou ${t}`);
   assert.ok(p.indexOf('Academia Atletic –') < p.indexOf('Faculdade Toledo –') && p.indexOf('Faculdade Toledo –') < p.indexOf('Churrascaria Guaíba –'));
   assert.match(p, /NOS 3 TOTENS/);
-  assert.match(p, /Imagem 1[^\n]*referência de estilo/i);
+  assert.match(p, /Imagem 1[^\n]*referência de layout/i);
   assert.match(p, /Imagem 2[^\n]*logo/i);
   assert.match(p, /Imagem 3[^\n]*mascote/i);
   assert.match(p, /não mude nenhum número/i);
+  // A IA copiou uma barra a mais e o mascote da arte de referência: o prompt fixa a quantidade e de onde vem o mascote
+  assert.match(p, /exatamente 3 barras de totem/i);
+  assert.match(p, /mascote[^\n]*Imagem 3/i);
+  assert.match(p, /Imagem 1[^\n]*não copie o mascote/i);
+  // Cores da Santa Carga (site oficial), não o laranja da referência
+  assert.doesNotMatch(p, /laranja vibrante/i);
+  assert.match(p, /verde-escuro/i);
   // Um totem só e sem logo: frase no singular e o nome do cliente no lugar do logo
   const um = promptDaImagem({ cliente: 'Loja', mes: '2026-03', totens: [{ nome: 'Academia Atletic', quantidade: 1000 }], anexos: [] });
   assert.match(um, /NO TOTEM!/);
