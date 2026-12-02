@@ -76,7 +76,7 @@ export default function Principal() {
           <Cartao href="/totens" icone={AlertTriangle} rotulo="Com problema" valor={<CountUp value={resumo.com_problema} />}
             tom={resumo.com_problema ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400' : undefined} />
           <Cartao href="/totens" icone={Moon} rotulo="Fora do horário" valor={<CountUp value={resumo.fora_do_horario} />} />
-          <Cartao href="/relatorios" icone={Zap} rotulo="kWh no mês" valor={resumo.kwh_mes.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} />
+          <Cartao href="/totens" icone={Zap} rotulo="kWh no mês" valor={resumo.kwh_mes.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} />
         </div>
       )}
 

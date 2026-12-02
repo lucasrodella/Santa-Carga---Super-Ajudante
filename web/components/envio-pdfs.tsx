@@ -11,7 +11,8 @@ import { cn } from '@/lib/utils';
 
 type Terminal = { terminal: string; nome: string; quantidade: number; totem_id: number | null };
 type Lido = { campanha: { id: string; nome: string }; inicio: string; fim: string; total: number; cliente: { id: number | null; nome: string }; ja_importado: boolean; terminais: Terminal[] };
-type Cartao = { chave: number; arquivo: File; estado: 'lendo' | 'pronto' | 'gravando' | 'gravado'; lido?: Lido; erro?: string; cliente: string; escolhas: Record<string, string> };
+type Cartao = { chave: number; arquivo: File; estado: 'lendo' | 'pronto' | 'gravando' | 'gravado'; lido?: Lido; erro?: string; cliente: string; novo: string; escolhas: Record<string, string> };
+// cliente: id do cadastro escolhido (texto) ou 'novo'; novo: nome do cadastro a criar
 
 const num = (n: number) => n.toLocaleString('pt-BR');
 let proxima = 0;
@@ -34,14 +35,13 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
   function adicionar(arquivos: FileList | null) {
     for (const arquivo of Array.from(arquivos ?? [])) {
       const chave = ++proxima;
-      const novo: Cartao = { chave, arquivo, estado: 'lendo', cliente: '', escolhas: {} };
-      setCartoes((cs) => [...cs, novo]);
+      setCartoes((cs) => [...cs, { chave, arquivo, estado: 'lendo', cliente: '', novo: '', escolhas: {} }]);
       if (arquivo.type !== 'application/pdf' && !arquivo.name.toLowerCase().endsWith('.pdf')) {
         mudar(chave, { estado: 'pronto', erro: 'Este arquivo não é PDF.' });
         continue;
       }
       api<Lido>('/admin/veiculacao/ler', { method: 'POST', body: new Blob([arquivo], { type: 'application/pdf' }) })
-        .then((lido) => mudar(chave, { estado: 'pronto', lido, cliente: lido.cliente.nome,
+        .then((lido) => mudar(chave, { estado: 'pronto', lido, cliente: lido.cliente.id ? String(lido.cliente.id) : 'novo', novo: lido.cliente.nome,
           escolhas: Object.fromEntries(lido.terminais.map((t) => [t.terminal, t.totem_id ? String(t.totem_id) : ''])) }))
         .catch((e) => mudar(chave, { estado: 'pronto', erro: e.message }));
     }
@@ -51,7 +51,8 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
     if (!c.lido) return;
     mudar(c.chave, { estado: 'gravando', erro: undefined });
     const terminais = Object.fromEntries(Object.entries(c.escolhas).filter(([, v]) => v).map(([k, v]) => [k, v === 'novo' ? 'novo' : Number(v)]));
-    const escolhas = encodeURIComponent(JSON.stringify({ cliente: c.cliente, terminais }));
+    const cliente = c.cliente === 'novo' ? { cliente: c.novo } : { cliente_id: Number(c.cliente) };
+    const escolhas = encodeURIComponent(JSON.stringify({ ...cliente, terminais }));
     try {
       await api(`/admin/veiculacao/gravar?arquivo=${encodeURIComponent(c.arquivo.name)}&escolhas=${escolhas}`,
         { method: 'POST', body: new Blob([c.arquivo], { type: 'application/pdf' }) });
@@ -63,6 +64,7 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
     }
   }
   const prontos = cartoes.filter((c) => c.estado === 'pronto' && c.lido);
+  const nomeDe = (c: Cartao) => (c.cliente === 'novo' ? c.novo : clientes.find((x) => String(x.id) === c.cliente)?.nome ?? '');
   async function gravarTodos() { for (const c of prontos) await gravar(c); }
 
   return (
@@ -97,15 +99,24 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
             <Button variant="ghost" size="icon-sm" aria-label={`Tirar ${c.arquivo.name}`} onClick={() => setCartoes((cs) => cs.filter((x) => x.chave !== c.chave))}><X /></Button>
           </div>
           {c.estado === 'lendo' && <div className="text-[13px] text-muted-foreground">Lendo o PDF…</div>}
-          {c.estado === 'gravado' && <div className="text-[13px] font-medium text-emerald-600 dark:text-emerald-400">Gravado: {num(c.lido!.total)} exibições de {c.cliente}.</div>}
+          {c.estado === 'gravado' && <div className="text-[13px] font-medium text-emerald-600 dark:text-emerald-400">Gravado: {num(c.lido!.total)} exibições de {nomeDe(c)}.</div>}
           <Erro>{c.erro}</Erro>
           {c.lido && c.estado !== 'gravado' && (
             <>
               <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                <Field label="Cliente">
-                  <Input list={`clientes-${c.chave}`} value={c.cliente} maxLength={100} onChange={(e) => mudar(c.chave, { cliente: e.target.value })} />
-                  <datalist id={`clientes-${c.chave}`}>{clientes.map((x) => <option key={x.id} value={x.nome} />)}</datalist>
-                </Field>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Empresa do anúncio">
+                    <Select value={c.cliente} onChange={(e) => mudar(c.chave, { cliente: e.target.value })}>
+                      {clientes.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
+                      <option value="novo">Cadastrar nova empresa</option>
+                    </Select>
+                  </Field>
+                  {c.cliente === 'novo' && (
+                    <Field label="Nome da empresa nova">
+                      <Input value={c.novo} maxLength={100} onChange={(e) => mudar(c.chave, { novo: e.target.value })} />
+                    </Field>
+                  )}
+                </div>
                 <div className="num text-sm">
                   <span className="text-[22px] font-medium">{num(c.lido.total)}</span> <span className="text-muted-foreground">exibições, confere com o total do PDF</span>
                 </div>
@@ -126,7 +137,7 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
                 ))}
               </div>
               <div>
-                <Button disabled={c.estado === 'gravando' || !c.cliente.trim() || c.lido.terminais.some((t) => !c.escolhas[t.terminal])} onClick={() => gravar(c)}>
+                <Button disabled={c.estado === 'gravando' || !nomeDe(c).trim() || c.lido.terminais.some((t) => !c.escolhas[t.terminal])} onClick={() => gravar(c)}>
                   <Save /> {c.estado === 'gravando' ? 'Gravando…' : 'Gravar'}
                 </Button>
               </div>

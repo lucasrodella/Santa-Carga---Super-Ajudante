@@ -2,14 +2,14 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { ChevronRight, FileChartColumn, House, LayoutDashboard, LogOut, Menu, MonitorPlay, Moon, Settings, ShieldCheck, Sun, X } from 'lucide-react';
+import { Building2, ChevronRight, House, LayoutDashboard, LogOut, Menu, MonitorPlay, Moon, Settings, ShieldCheck, Sun, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Confirmacao } from '@/components/ui/confirmar';
 import { cn } from '@/lib/utils';
 
 const MENU = [
   { titulo: null, itens: [{ href: '/', nome: 'Principal', icone: LayoutDashboard }] },
-  { titulo: 'Operação', itens: [{ href: '/totens', nome: 'Totens', icone: MonitorPlay }, { href: '/relatorios', nome: 'Relatórios', icone: FileChartColumn }] },
+  { titulo: 'Operação', itens: [{ href: '/totens', nome: 'Totens', icone: MonitorPlay }, { href: '/clientes', nome: 'Clientes', icone: Building2 }] },
   { titulo: 'Sistema', itens: [{ href: '/administradores', nome: 'Administradores', icone: ShieldCheck }, { href: '/configuracoes', nome: 'Configurações', icone: Settings }] },
 ];
 const PAGINAS = Object.fromEntries(MENU.flatMap((g) => g.itens).map((i) => [i.href, i]));
