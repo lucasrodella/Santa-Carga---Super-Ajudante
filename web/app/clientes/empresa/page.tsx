@@ -171,19 +171,6 @@ export default function PaginaDaEmpresa() {
               </Field>
             </div>
 
-            <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="rounded-[18px] border border-border bg-muted/40 p-4">
-                <div className="text-[13px] text-muted-foreground">Exibições em {nomeMes(mes).toLowerCase()}</div>
-                <div className="num mt-2 text-[28px] font-medium leading-none sm:text-[36px]">{num(empresa.total)}</div>
-              </div>
-              {empresa.por_totem.slice(0, 2).map((t) => (
-                <div key={t.totem_id} className="rounded-[18px] border border-border bg-muted/40 p-4">
-                  <div className="truncate text-[13px] text-muted-foreground">{t.nome}</div>
-                  <div className="num mt-2 text-[28px] font-medium leading-none sm:text-[36px]">{num(t.quantidade)}</div>
-                </div>
-              ))}
-            </div>
-
             {empresa.por_dia.length > 1 && (
               <GraficoLinha className="mt-6 h-[220px]" name="Exibições" caption="Exibições por dia"
                 series={empresa.por_dia.map((d) => ({ label: diaCurto(d.dia), value: d.quantidade }))} />
