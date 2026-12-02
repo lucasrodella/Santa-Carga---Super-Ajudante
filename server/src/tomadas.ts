@@ -106,6 +106,12 @@ export async function gravarTimers(id: string, h: Horarios | null) {
     });
 }
 
+/** A tomada reconectou à Tuya desde `desde` (evento 1): faltou energia ou a internet do local caiu e voltou. */
+export async function reconectouDesde(id: string, desde: number): Promise<boolean> {
+  const r = await chamar('GET', `/v2.0/cloud/thing/${id}/logs?end_time=${Date.now()}&size=20&start_time=${desde}&type=1`);
+  return (r.logs ?? []).some((l: any) => Number(l.event_id) === 1 && Number(l.event_time) >= desde);
+}
+
 /** Liga e desliga registrados pela Tuya num período (inclui o botão da tomada, o app e o temporizador). */
 export async function eventosDa(id: string, desde: number, ate = Date.now()): Promise<EventoTuya[]> {
   const r = await chamar('GET', `/v2.0/cloud/thing/${id}/logs?codes=switch_1&end_time=${ate}&size=100&start_time=${desde}&type=7`);

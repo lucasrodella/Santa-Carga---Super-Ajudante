@@ -9,7 +9,7 @@ import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, s
 import { LIMIAR_MIN, TOLERANCIA_ABRIR_MIN, decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
 import { enviarTelegram, telegramConfigurado } from './telegram.ts';
 import { kwhDoPeriodo } from './relatorio.ts';
-import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
+import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, reconectouDesde, tuyaConfigurada } from './tomadas.ts';
 import { abrirBanco } from './banco.ts';
 import { clienteDaCampanha, lerRelatorioPdf, type RelatorioLido } from './veiculacao.ts';
 import { promptDaImagem } from './prompt.ts';
@@ -220,9 +220,13 @@ export async function criarApp() {
       // Ligar pelo painel fora do horário é de propósito (o pedido é ligar) e fica ligada
       const fer = feriadosDoTotem(t, feriados);
       if (t.tomada_conferida && e.ligada && !p.ligar && !ligada(t.horarios as Horarios | null, fer)) {
-        const novo: Pedido = { ligar: false, origem: 'horario', quem: 'Ligada fora do horário', desde: Date.now(), aceito_em: null };
+        // Reconectou há pouco: a energia caiu e voltou e a tomada religou sozinha (ela ignora o "ficar desligada")
+        const queda = await reconectouDesde(t.tomada_id, Math.max(p.aceito_em ?? p.desde, Date.now() - 10 * 60_000)).catch(() => false);
+        const novo: Pedido = { ligar: false, origem: 'horario', quem: queda ? 'Queda de energia fora do horário' : 'Ligada fora do horário', desde: Date.now(), aceito_em: null };
         if (await enviarPedido(t as any, novo, fer))
-          await avisar(`🔌 ${t.nome} foi ligado fora do horário (botão da tomada ou app). O sistema desligou de novo.\nAbrir painel: ${linkDoTotem(t.id)}`);
+          await avisar(queda
+            ? `⚡ ${t.nome}: a energia do local caiu e voltou fora do horário, e a tomada religou sozinha. O sistema desligou de novo.\nAbrir painel: ${linkDoTotem(t.id)}`
+            : `🔌 ${t.nome} foi ligado fora do horário (botão da tomada ou app). O sistema desligou de novo.\nAbrir painel: ${linkDoTotem(t.id)}`);
         continue;
       }
       // Online no estado errado e ainda não conferida: o comando se perdeu ou ela voltou da falta de energia.

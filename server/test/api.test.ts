@@ -663,6 +663,17 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   await app.seguirHorarios();
   assert.equal(f.comandos.length, n + 1);
 
+  // A energia do local caiu e voltou: a tomada reconecta (evento 1 da Tuya) e volta ligada. Desliga e avisa da queda
+  f.ligada = true;
+  f.logs = [{ event_id: 1, event_time: Date.now() }, { code: 'switch_1', value: 'true', event_time: Date.now() }];
+  n = f.comandos.length;
+  await app.monitorar();
+  await app.seguirHorarios();
+  assert.deepEqual(f.comandos.slice(n).map((c) => c.switch_1), [false]);
+  assert.equal(tg.msgs.at(-1), `⚡ Totem Vigia: a energia do local caiu e voltou fora do horário, e a tomada religou sozinha. O sistema desligou de novo.
+Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
+  f.logs = [];
+
   // Ligar pelo painel fora do horário é de propósito: fica ligada
   assert.equal((await req('POST', `/api/admin/totens/${id}/tomada`, { ligar: true })).status, 200);
   n = f.comandos.length;
