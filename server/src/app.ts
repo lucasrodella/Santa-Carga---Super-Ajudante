@@ -445,7 +445,10 @@ export async function criarApp() {
   }
   app.decorate('monitorar', monitorar); // o teste chama na mão, com o relógio
   const cicloMonitor = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => monitorar().catch((e) => app.log.error({ err: e }, 'monitor: ciclo falhou')), 3 * 60_000);
-  app.addHook('onClose', async () => clearInterval(cicloMonitor));
+  // Primeira leitura logo ao abrir (depois do histórico): sem ela, o horário fica 3 min sem saber o estado das tomadas
+  const primeiraLeitura = process.env.NODE_ENV === 'test' ? undefined
+    : setTimeout(() => Promise.resolve(historicoAoAbrir).then(() => monitorar()).catch((e) => app.log.error({ err: e }, 'monitor: ciclo falhou')), 5_000);
+  app.addHook('onClose', async () => { clearTimeout(primeiraLeitura); clearInterval(cicloMonitor); });
 
   await app.register(rateLimit, {
     global: false,
