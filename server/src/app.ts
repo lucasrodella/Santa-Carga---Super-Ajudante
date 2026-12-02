@@ -315,7 +315,7 @@ export async function criarApp() {
   const tuyaMonitor = { falhas: 0, avisada: false };
   let monitorando = false;
   const copiadoNoMonitor = new Map<string, string>(); // tomada → estado@último evento já procurado no histórico
-  const REINICIOS_MAX = 2, REINICIO_INTERVALO = 10 * 60_000;
+  const REINICIOS_MAX = 2, REINICIO_INTERVALO = 5 * 60_000;
   const reiniciosAuto = new Map<number, { vezes: number; em: number }>(); // totem → reinícios desde que a TV apagou
   async function monitorar(agora = Date.now()) {
     if (!tuyaConfigurada() || monitorando) return;

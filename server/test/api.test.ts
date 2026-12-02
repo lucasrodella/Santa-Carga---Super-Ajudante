@@ -658,7 +658,7 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   assert.deepEqual([f.comandos.length, f.ligada], [n, true]);
 
   // No horário (24 h), TV em standby (7 W, abaixo dos 20 W do totem): aos 10 min o sistema reinicia a tomada (corta 15 s)
-  // para acordar a TV, no máximo 2 vezes, 10 min uma da outra; depois disso só o alerta
+  // para acordar a TV, no máximo 2 vezes, 5 min uma da outra; depois disso só o alerta
   await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: null });
   await app.seguirHorarios();
   f.potencia = 70;
@@ -674,15 +674,15 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   f.ligada = true; // a própria tomada religa depois dos 15 s
   await app.monitorar(T + 13 * M);
   assert.equal(reinicios(), 1);
-  await app.monitorar(T + 20 * M);
+  await app.monitorar(T + 15 * M);
   assert.equal(reinicios(), 2);
   f.ligada = true;
   const antes = tg.msgs.length;
-  await app.monitorar(T + 25 * M);
+  await app.monitorar(T + 18 * M);
   assert.equal(tg.msgs.length, antes); // espera o segundo reinício fazer efeito
-  await app.monitorar(T + 30 * M);
+  await app.monitorar(T + 20 * M);
   assert.equal(reinicios(), 2);
-  assert.ok(tg.msgs.at(-1)!.startsWith('⚠ Totem Vigia — TV SEM CONSUMO há 30 min'), tg.msgs.at(-1));
+  assert.ok(tg.msgs.at(-1)!.startsWith('⚠ Totem Vigia — TV SEM CONSUMO há 20 min'), tg.msgs.at(-1));
 
   // TV de volta: fecha o alerta; um problema novo começa a contagem de novo
   f.potencia = 620;
