@@ -100,6 +100,11 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
     setInfo((i: any) => ({ ...i, retorno: valor }));
   });
 
+  const mudarVigiar = (vigiar: boolean) => tentar(async () => {
+    await api(`/admin/totens/${telaId}/vigiar`, { method: 'PUT', json: { vigiar } });
+    setInfo((i: any) => ({ ...i, vigiar }));
+  });
+
   return (
     <Card>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -167,6 +172,17 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
               {info.retorno && !RETORNOS[info.retorno] && <option value={info.retorno}>{info.retorno}</option>}
               {Object.entries(RETORNOS).map(([v, nome]) => <option key={v} value={v}>{nome}</option>)}
             </Select>
+          </div>
+          <div>
+            <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+              <input type="checkbox" className="size-4 accent-emerald-600" checked={info.vigiar ?? true} onChange={(e) => mudarVigiar(e.target.checked)} disabled={ocupado} />
+              Desligar de novo se ligar fora do horário
+            </label>
+            <p className="m-0 mt-1 text-[13px] text-muted-foreground">
+              {info.vigiar === false
+                ? 'Desmarcado: o sistema só liga e desliga na hora do horário. Se ligar fora do horário (botão, app ou queda de energia), fica ligada.'
+                : 'Ligou fora do horário (botão, app ou queda de energia): o sistema desliga de novo e avisa no Telegram.'}
+            </p>
           </div>
           {info.timers_erro ? (
             <p className="m-0 text-[13px] text-rose-700 dark:text-rose-300">O horário não foi gravado na Tuya: {info.timers_erro} Com o PC ligado, o sistema segue o horário mesmo assim.</p>

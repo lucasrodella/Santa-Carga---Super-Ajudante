@@ -674,6 +674,21 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
 Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   f.logs = [];
 
+  // Vigiar desligado no painel: o sistema só liga e desliga na virada do horário; ligada fora do horário fica ligada
+  assert.equal((await req('GET', `/api/admin/totens/${id}/tomada`)).body.vigiar, true);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: false })).status, 200);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: 'x' })).status, 400);
+  assert.equal((await req('GET', `/api/admin/totens/${id}/tomada`)).body.vigiar, false);
+  f.ligada = true;
+  f.logs = [{ code: 'switch_1', value: 'true', event_time: Date.now() }];
+  n = f.comandos.length;
+  const avisos = tg.msgs.length;
+  await app.monitorar();
+  await app.seguirHorarios();
+  await app.seguirHorarios();
+  assert.deepEqual([f.comandos.length, f.ligada, tg.msgs.length], [n, true, avisos]);
+  f.logs = [];
+
   // Ligar pelo painel fora do horário é de propósito: fica ligada
   assert.equal((await req('POST', `/api/admin/totens/${id}/tomada`, { ligar: true })).status, 200);
   n = f.comandos.length;

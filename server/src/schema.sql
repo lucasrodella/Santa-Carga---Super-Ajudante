@@ -20,6 +20,8 @@ create table if not exists totens (
   -- O que o sistema quer da tomada (ligar, origem, quem, desde, aceito_em) e se o estado real já foi conferido nela
   tomada_pedido text,
   tomada_conferida integer not null default 0,
+  -- 1 = ligada fora do horário (botão, app, queda de energia) o sistema desliga de novo; 0 = só liga e desliga na virada do horário
+  vigiar integer not null default 1,
   -- Abaixo deste consumo (W), com a tomada ligada, a TV não está funcionando
   limite_w real not null default 20,
   -- Problema que o monitor está vendo agora (offline, desligada, sem_consumo) e desde quando
