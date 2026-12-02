@@ -7,8 +7,8 @@ import { timersDoHorario, type Horarios } from './horarios.ts';
 const CATEGORIAS = ['cz', 'pc'];
 
 export type Tomada = { id: string; nome: string; online: boolean };
-/** retorno: o que a tomada faz quando a energia volta (relay_status: power_on, power_off ou last). */
-export type EstadoTomada = { online: boolean; ligada: boolean | null; potencia_w: number | null; tensao_v: number | null; retorno: string | null };
+/** retorno: o que a tomada faz quando a energia volta (relay_status: power_on, power_off ou last). contagem: segundos do temporizador dela (countdown_1). */
+export type EstadoTomada = { online: boolean; ligada: boolean | null; potencia_w: number | null; tensao_v: number | null; retorno: string | null; contagem: number | null };
 export type EventoTuya = { em: number; ligada: boolean };
 
 export const tuyaConfigurada = () => Boolean(process.env.TUYA_ID && process.env.TUYA_SEGREDO);
@@ -63,9 +63,9 @@ export async function estadosDas(ids: string[]): Promise<Map<string, EstadoTomad
     for (const d of devices) {
       const valor = (code: string) => (d.status as { code: string; value: unknown }[] ?? []).find((s) => s.code === code)?.value;
       const decimo = (v: unknown) => (typeof v === 'number' ? v / 10 : null); // cur_power e cur_voltage vêm com 1 casa (scale 1)
-      const ligada = valor('switch_1'), retorno = valor('relay_status');
+      const ligada = valor('switch_1'), retorno = valor('relay_status'), contagem = valor('countdown_1');
       mapa.set(d.id, { online: Boolean(d.online), ligada: typeof ligada === 'boolean' ? ligada : null, potencia_w: decimo(valor('cur_power')), tensao_v: decimo(valor('cur_voltage')),
-        retorno: typeof retorno === 'string' ? retorno : null });
+        retorno: typeof retorno === 'string' ? retorno : null, contagem: typeof contagem === 'number' ? contagem : null });
     }
   }
   return mapa;

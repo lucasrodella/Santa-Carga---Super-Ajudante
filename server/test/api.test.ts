@@ -255,7 +255,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   assert.deepEqual([info.online, info.ligada, info.potencia_w, info.tensao_v, info.erro], [true, false, 12.3, 127, null]);
   // Lista de totens: consumo da tomada (os totens sem tomada vêm com null)
   const lista = (await req('GET', '/api/admin/totens')).body;
-  assert.deepEqual(lista.find((x: any) => x.id === tela.id).tomada, { online: true, ligada: false, potencia_w: 12.3, tensao_v: 127, retorno: null });
+  assert.deepEqual(lista.find((x: any) => x.id === tela.id).tomada, { online: true, ligada: false, potencia_w: 12.3, tensao_v: 127, retorno: null, contagem: null });
   assert.ok(lista.filter((x: any) => x.id !== tela.id).every((x: any) => x.tomada === null));
   // Pedida de novo logo em seguida, a lista sai com o estado já lido, sem esperar a Tuya
   ligadaAgora = true;
@@ -373,7 +373,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
 
 /** Tuya falsa com uma tomada: comandos, timers na nuvem e relay_status. */
 async function tuyaFalsa(t: any) {
-  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', comandos: [] as any[], logs: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
+  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', contagem: undefined as number | undefined, comandos: [] as any[], logs: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
   const tuya = createServer((rq, res) => {
     let corpo = '';
     rq.on('data', (c) => (corpo += c));
@@ -384,12 +384,13 @@ async function tuyaFalsa(t: any) {
       if (u.pathname === '/v1.0/iot-01/associated-users/devices') return ok({ devices: [{ id: 'tomada2', name: 'Tomada totem', category: 'cz', online: true }] });
       if (u.pathname === '/v1.0/devices' && f.falhar) { res.statusCode = 500; return res.end('{}'); } // Tuya fora do ar
       if (u.pathname === '/v1.0/devices')
-        return ok({ devices: [{ id: 'tomada2', online: f.online, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }] }] });
+        return ok({ devices: [{ id: 'tomada2', online: f.online, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }, { code: 'countdown_1', value: f.contagem }] }] });
       if (u.pathname === '/v1.0/devices/tomada2/commands') {
         const c = Object.fromEntries(JSON.parse(corpo).commands.map((x: any) => [x.code, x.value]));
         f.comandos.push(c);
         if ('switch_1' in c) f.ligada = c.switch_1;
         if ('relay_status' in c) f.relay = c.relay_status;
+        if ('countdown_1' in c) f.contagem = c.countdown_1;
         return ok(true);
       }
       if (u.pathname.startsWith('/v2.0/cloud/timer/device/tomada2')) {
@@ -648,6 +649,19 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   assert.deepEqual(eventos, [['horario', false, 'Ligada fora do horário'], ['tomada', true, null]]);
   await app.seguirHorarios();
   assert.equal(f.comandos.length, n + 1); // conferida: não manda de novo
+
+  // Ligou e desligou pelo app: a tomada zera a contagem de religar. O sistema põe de novo, sem avisar
+  f.contagem = 0;
+  n = f.comandos.length;
+  const msgs = tg.msgs.length;
+  await app.monitorar();
+  await app.seguirHorarios();
+  assert.equal(f.comandos.length, n + 1);
+  assert.equal(f.comandos.at(-1).switch_1, false);
+  assert.ok(f.comandos.at(-1).countdown_1 > 35_900, String(f.comandos.at(-1).countdown_1));
+  assert.equal(tg.msgs.length, msgs);
+  await app.seguirHorarios();
+  assert.equal(f.comandos.length, n + 1);
 
   // Ligar pelo painel fora do horário é de propósito: fica ligada
   assert.equal((await req('POST', `/api/admin/totens/${id}/tomada`, { ligar: true })).status, 200);

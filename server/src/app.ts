@@ -158,6 +158,7 @@ export async function criarApp() {
     seguindo = true;
     try { await historicoAoAbrir; await seguirHorariosAgora(); } finally { seguindo = false; }
   }
+  const temporizador = (h: Horarios | null, fer: Set<string>, ligar: boolean) => (ligar ? (ligada(h, fer) ? segundosAteDesligar(h, fer) : null) : segundosAteLigar(h, fer));
   /** Manda o pedido para a tomada. O histórico registra a primeira vez que a Tuya aceita; recusou (offline), tenta no próximo ciclo. */
   async function enviarPedido(t: { id: number; tomada_id: string; horarios: unknown }, p: Pedido, fer: Set<string>) {
     const h = t.horarios as Horarios | null;
@@ -165,7 +166,7 @@ export async function criarApp() {
     try {
       // O temporizador da própria tomada segue o horário mesmo sem internet: ligou dentro do horário, desliga no
       // fechamento; desligou, religa na próxima abertura (pelo painel no meio do expediente, não religa sozinha)
-      await comandar(t.tomada_id, p.ligar, p.ligar ? (ligada(h, fer) ? segundosAteDesligar(h, fer) : null) : segundosAteLigar(h, fer));
+      await comandar(t.tomada_id, p.ligar, temporizador(h, fer, p.ligar));
       // Virada perdida com o PC desligado: se o histórico copiado da Tuya já mostra a tomada nesse estado (o temporizador
       // dela virou na hora certa), não grava de novo na hora em que o servidor abriu
       const [ultimo] = p.origem === 'horario' ? await sql`select ligada from tomada_eventos where tomada_id = ${t.tomada_id} order by em desc limit 1` : [];
@@ -208,6 +209,11 @@ export async function criarApp() {
       }
       if (e.ligada === p.ligar) {
         if (!t.tomada_conferida) await sql`update totens set tomada_conferida = true where id = ${t.id}`;
+        // Liga/desliga pelo app ou botão zera a contagem da tomada: põe de novo (é ela que segue o horário sem o PC)
+        else if (e.contagem === 0 && temporizador(t.horarios as Horarios | null, feriadosDoTotem(t, feriados), p.ligar)) {
+          leituras.delete(t.tomada_id);
+          await comandar(t.tomada_id, p.ligar, temporizador(t.horarios as Horarios | null, feriadosDoTotem(t, feriados), p.ligar)).catch(() => {});
+        }
         continue;
       }
       // Fora do horário, já desligada e conferida, e alguém ligou por fora (botão, app, automação): desliga de novo e avisa.
