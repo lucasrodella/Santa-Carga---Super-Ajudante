@@ -1,3 +1,7 @@
+// 502/503/504 sem texto vêm do Tailscale (servidor fechado ou reiniciando), não do sistema
+const falha = (r: Response, dados: any) =>
+  dados.erro ?? ([502, 503, 504].includes(r.status) ? 'Servidor fora do ar ou reiniciando. Tente de novo em alguns segundos.' : `Erro ${r.status}`);
+
 // Chamada à API com o token do login. 401 → volta para o login.
 export async function api<T = any>(caminho: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...init } = opts;
@@ -11,7 +15,7 @@ export async function api<T = any>(caminho: string, opts: RequestInit & { json?:
     location.href = '/login/';
   }
   const dados = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(dados.erro ?? `Erro ${r.status}`);
+  if (!r.ok) throw new Error(falha(r, dados));
   return dados;
 }
 
@@ -25,7 +29,7 @@ export async function arquivo(caminho: string): Promise<Blob> {
     localStorage.removeItem('token');
     location.href = '/login/';
   }
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).erro ?? `Erro ${r.status}`);
+  if (!r.ok) throw new Error(falha(r, await r.json().catch(() => ({}))));
   return r.blob();
 }
 
