@@ -39,7 +39,7 @@ export function mensagem(acao: 'abrir' | 'lembrar' | 'fechar', t: { nome: string
   if (acao === 'fechar') return `✅ ${t.nome} voltou ao normal (problema durou ${minutos} min)\n${link}`;
   const motivo = tipo === 'offline' ? 'Provável: sem energia ou sem Wi‑Fi no local.'
     : tipo === 'desligada' ? 'Tomada online e DESLIGADA. Alguém desligou no botão ou no app?'
-    : `Tomada ligada, mas a TV não está puxando energia (abaixo de ${(t.limite_w ?? 5).toLocaleString('pt-BR')} W).`;
+    : `Tomada ligada, mas a TV não está puxando energia (abaixo de ${(t.limite_w ?? 20).toLocaleString('pt-BR')} W).`;
   const texto = `${t.nome} — ${TITULO[tipo]} há ${minutos} min\nDeveria estar ligada (${t.faixa}). ${motivo}\n${link}`;
   return acao === 'lembrar' ? `⏰ Continua: ${texto}` : `⚠ ${texto}`;
 }

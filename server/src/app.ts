@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
-import { decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
+import { LIMIAR_MIN, TOLERANCIA_ABRIR_MIN, decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
 import { enviarTelegram, telegramConfigurado } from './telegram.ts';
 import { kwhDoPeriodo } from './relatorio.ts';
 import { comandar, definirRetorno, ehTomada, estadoDa, estadosDas, type EstadoTomada, eventosDa, gravarTimers, listarTomadas, tuyaConfigurada } from './tomadas.ts';
@@ -181,7 +181,7 @@ export async function criarApp() {
   }
   async function seguirHorariosAgora() {
     const feriados = await feriadosProximos();
-    const totens = await sql`select id, tomada_id, tomada_alvo, tomada_pedido, tomada_conferida, horarios, uf, cidade_ibge from totens where tomada_id is not null`;
+    const totens = await sql`select id, nome, tomada_id, tomada_alvo, tomada_pedido, tomada_conferida, horarios, uf, cidade_ibge from totens where tomada_id is not null`;
     for (const t of totens) {
       const fer = feriadosDoTotem(t, feriados);
       const deveLigar = ligada(t.horarios as Horarios | null, fer); // sem horário = sempre ligada
@@ -208,6 +208,15 @@ export async function criarApp() {
       }
       if (e.ligada === p.ligar) {
         if (!t.tomada_conferida) await sql`update totens set tomada_conferida = true where id = ${t.id}`;
+        continue;
+      }
+      // Fora do horário, já desligada e conferida, e alguém ligou por fora (botão, app, automação): desliga de novo e avisa.
+      // Ligar pelo painel fora do horário é de propósito (o pedido é ligar) e fica ligada
+      const fer = feriadosDoTotem(t, feriados);
+      if (t.tomada_conferida && e.ligada && !p.ligar && !ligada(t.horarios as Horarios | null, fer)) {
+        const novo: Pedido = { ligar: false, origem: 'horario', quem: 'Ligada fora do horário', desde: Date.now(), aceito_em: null };
+        if (await enviarPedido(t as any, novo, fer))
+          await avisar(`🔌 ${t.nome} foi ligado fora do horário (botão da tomada ou app). O sistema desligou de novo.\nAbrir painel: ${linkDoTotem(t.id)}`);
         continue;
       }
       // Online no estado errado e ainda não conferida: o comando se perdeu ou ela voltou da falta de energia.
@@ -257,6 +266,27 @@ export async function criarApp() {
   const soltarTomada = (tomadaId: string) =>
     gravarTimers(tomadaId, null).catch((e) => app.log.warn({ tomada: tomadaId, motivo: e.message }, 'tomada: timers antigos não apagados'));
   const reinicios = new Set<ReturnType<typeof setTimeout>>();
+  /** Reiniciar (TV + box + Neonews): desliga com o temporizador de 15 s, então a própria tomada religa mesmo se o PC cair agora.
+   *  Depois dos 15 s o sistema manda o ligar com o temporizador do fechamento. */
+  async function reiniciarTomada(totem: { id: number; tomada_id: string }, origem: Pedido['origem'], quem: string | null) {
+    leituras.delete(totem.tomada_id);
+    await comandar(totem.tomada_id, false, 15);
+    await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${totem.id}, ${totem.tomada_id}, ${new Date()}, false, ${origem}, ${quem}) on conflict do nothing`;
+    const p: Pedido = { ligar: true, origem, quem, desde: Date.now() + 15_000, aceito_em: null };
+    await sql`update totens set tomada_pedido = ${sql.json(p)}, tomada_conferida = false where id = ${totem.id}`;
+    const r = setTimeout(async () => {
+      reinicios.delete(r);
+      try {
+        const [t] = await sql`select id, tomada_id, horarios, uf, cidade_ibge, tomada_pedido from totens where id = ${totem.id}`;
+        // Só se o pedido ainda for este (ninguém apertou Ligar/Desligar nem virou o horário nesses 15 s)
+        if (t?.tomada_id === totem.tomada_id && t.tomada_pedido?.desde === p.desde && !t.tomada_pedido.aceito_em)
+          await enviarPedido(t as any, t.tomada_pedido as Pedido, feriadosDoTotem(t, await feriadosProximos()));
+      } catch (e: any) {
+        app.log.warn({ totem: totem.id, motivo: e.message }, 'tomada: religar do reinício falhou; o ciclo tenta de novo');
+      }
+    }, 15_000);
+    reinicios.add(r);
+  }
   app.addHook('onClose', async () => { for (const r of reinicios) clearTimeout(r); });
   app.decorate('seguirHorarios', seguirHorarios); // o teste chama na mão
   app.decorate('copiarHistoricoTomadas', copiarHistoricoTomadas);
@@ -280,10 +310,13 @@ export async function criarApp() {
     }
   }
   const painelUrl = () => process.env.PAINEL_URL || `http://127.0.0.1:${process.env.PORT ?? 2222}`;
+  const linkDoTotem = (id: number) => `${painelUrl().replace(/\/+$/, '')}/totens/totem/?id=${id}`;
   const diaDe = (ms: number) => new Date(ms - 3 * 36e5).toISOString().slice(0, 10); // dia de Brasília (UTC-3, como horarios.ts)
   const tuyaMonitor = { falhas: 0, avisada: false };
   let monitorando = false;
   const copiadoNoMonitor = new Map<string, string>(); // tomada → estado@último evento já procurado no histórico
+  const REINICIOS_MAX = 2, REINICIO_INTERVALO = 10 * 60_000;
+  const reiniciosAuto = new Map<number, { vezes: number; em: number }>(); // totem → reinícios desde que a TV apagou
   async function monitorar(agora = Date.now()) {
     if (!tuyaConfigurada() || monitorando) return;
     monitorando = true;
@@ -354,7 +387,33 @@ export async function criarApp() {
       }
       const h = t.horarios as Horarios | null, fer = feriadosDoTotem(t, feriados);
       const a = abertos.find((x) => x.totem_id === t.id);
-      const acao = decidirAlerta({ problema, problemaDesde: desde, horarioDesde: ligadaDesde(h, fer, agora), aberto: a ? { tipo: a.tipo, avisadoEm: a.avisado_em ? +a.avisado_em : null } : null, agora });
+      const horarioDesde = ligadaDesde(h, fer, agora);
+
+      // TV apagada (standby, abaixo do limite) no horário: reinicia a tomada para acordá-la, como o botão Reiniciar.
+      // Até 2 vezes, 10 min uma da outra; sem resolver, segue o alerta de sempre. A conta zera quando a TV volta.
+      const rr = reiniciosAuto.get(t.id);
+      if (rr && (!horarioDesde || !problema)) {
+        reiniciosAuto.delete(t.id);
+        if (horarioDesde && !a) await avisar(`✅ ${t.nome}: a TV voltou depois do reinício automático.\nAbrir painel: ${linkDoTotem(t.id)}`);
+      }
+      if (problema === 'sem_consumo' && horarioDesde !== null && desde !== null) {
+        const r = reiniciosAuto.get(t.id) ?? { vezes: 0, em: 0 };
+        const passou = agora - desde >= LIMIAR_MIN.sem_consumo * 60_000 && agora - horarioDesde >= TOLERANCIA_ABRIR_MIN * 60_000;
+        if (passou && r.vezes < REINICIOS_MAX && agora - r.em >= REINICIO_INTERVALO) {
+          try {
+            await reiniciarTomada(t as any, 'horario', 'Reinício automático (TV apagada)');
+            reiniciosAuto.set(t.id, { vezes: r.vezes + 1, em: agora });
+            const w = (n: number) => n.toLocaleString('pt-BR');
+            await avisar(`🔄 ${t.nome} — TV apagada há ${Math.round((agora - desde) / 60_000)} min (${w(l.potencia_w!)} W, abaixo de ${w(t.limite_w)} W). `
+              + `Reiniciei a tomada (energia cortada por 15 s) para acordar a TV. Tentativa ${r.vezes + 1} de ${REINICIOS_MAX}.\nAbrir painel: ${linkDoTotem(t.id)}`);
+            continue;
+          } catch (e: any) {
+            app.log.warn({ totem: t.id, motivo: e.message }, 'monitor: reinício automático falhou; segue o alerta');
+          }
+        } else if (r.vezes && agora - r.em < REINICIO_INTERVALO) continue; // dá tempo para o reinício fazer efeito
+      }
+
+      const acao = decidirAlerta({ problema, problemaDesde: desde, horarioDesde, aberto: a ? { tipo: a.tipo, avisadoEm: a.avisado_em ? +a.avisado_em : null } : null, agora });
       if (!acao) continue;
       const dados = { nome: t.nome, id: t.id, faixa: faixaDoHorario(h, fer, agora) ?? '', limite_w: t.limite_w };
       const minutosDesde = (ms: number) => Math.round((agora - ms) / 60_000);
@@ -460,7 +519,7 @@ export async function criarApp() {
     };
     admin.post('/totens', { schema: { body: totem } }, async (req) => {
       const b = req.body as { nome: string; local?: string; limite_w?: number };
-      const [t] = await sql`insert into totens (nome, local, limite_w) values (${b.nome.trim()}, ${b.local?.trim() || null}, ${b.limite_w ?? 5}) returning id`;
+      const [t] = await sql`insert into totens (nome, local, limite_w) values (${b.nome.trim()}, ${b.local?.trim() || null}, ${b.limite_w ?? 20}) returning id`;
       return { id: t.id };
     });
     admin.put('/totens/:id', { schema: { params: id, body: totem } }, async (req, reply) => {
@@ -560,24 +619,7 @@ export async function criarApp() {
     admin.post('/totens/:id/reiniciar', { schema: { params: id } }, async (req, reply) => {
       const [totem] = await sql`select id, tomada_id from totens where id = ${(req.params as any).id}`;
       if (!totem?.tomada_id) return reply.code(404).send({ erro: 'Este totem não tem tomada.' });
-      const quem = await quemPediu(req);
-      leituras.delete(totem.tomada_id);
-      await comandar(totem.tomada_id, false, 15); // sem conexão: o erro vai para o painel (não dá para reiniciar)
-      await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem, quem) values (${totem.id}, ${totem.tomada_id}, ${new Date()}, false, 'painel', ${quem}) on conflict do nothing`;
-      const p: Pedido = { ligar: true, origem: 'painel', quem, desde: Date.now() + 15_000, aceito_em: null };
-      await sql`update totens set tomada_pedido = ${sql.json(p)}, tomada_conferida = false where id = ${totem.id}`;
-      const r = setTimeout(async () => {
-        reinicios.delete(r);
-        try {
-          const [t] = await sql`select id, tomada_id, horarios, uf, cidade_ibge, tomada_pedido from totens where id = ${totem.id}`;
-          // Só se o pedido ainda for este (ninguém apertou Ligar/Desligar nem virou o horário nesses 15 s)
-          if (t?.tomada_id === totem.tomada_id && t.tomada_pedido?.desde === p.desde && !t.tomada_pedido.aceito_em)
-            await enviarPedido(t as any, t.tomada_pedido as Pedido, feriadosDoTotem(t, await feriadosProximos()));
-        } catch (e: any) {
-          app.log.warn({ totem: totem.id, motivo: e.message }, 'tomada: religar do reinício falhou; o ciclo tenta de novo');
-        }
-      }, 15_000);
-      reinicios.add(r);
+      await reiniciarTomada(totem as any, 'painel', await quemPediu(req)); // sem conexão: o erro vai para o painel
       return { ok: true };
     });
 

@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 
 /** Por que a energia mudou, numa frase. */
 const motivo = (e: { origem: string; quem: string | null }) =>
-  e.origem === 'horario' ? 'pelo horário de funcionamento do totem'
+  e.origem === 'horario' ? (e.quem ? `pelo sistema: ${e.quem.toLowerCase()}` : 'pelo horário de funcionamento do totem')
     : e.origem === 'painel' ? `pelo painel${e.quem ? `, por ${e.quem}` : ''}`
     : 'no botão da própria tomada ou no app Smart Life';
 

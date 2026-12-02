@@ -21,7 +21,7 @@ create table if not exists totens (
   tomada_pedido text,
   tomada_conferida integer not null default 0,
   -- Abaixo deste consumo (W), com a tomada ligada, a TV não está funcionando
-  limite_w real not null default 5,
+  limite_w real not null default 20,
   -- Problema que o monitor está vendo agora (offline, desligada, sem_consumo) e desde quando
   problema text,
   problema_desde text,

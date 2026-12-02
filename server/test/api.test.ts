@@ -44,7 +44,7 @@ test('login e cadastro de totens', async (t) => {
   const { id } = (await req('POST', '/api/admin/totens', { token, json: { nome: 'Academia Atletic', local: 'Av. Brasil, 100' } })).body;
   const criado = (await req('GET', '/api/admin/totens', { token })).body.find((x: any) => x.id === id);
   assert.deepEqual([criado.nome, criado.local, criado.uf, criado.cidade, criado.cidade_ibge, criado.limite_w, criado.tomada, criado.fora_do_horario],
-    ['Academia Atletic', 'Av. Brasil, 100', 'SP', 'Presidente Prudente', 3541406, 5, null, false]);
+    ['Academia Atletic', 'Av. Brasil, 100', 'SP', 'Presidente Prudente', 3541406, 20, null, false]);
   assert.equal((await req('PUT', `/api/admin/totens/${id}`, { token, json: { nome: 'Academia Atletic Centro', limite_w: 8 } })).status, 200);
   const editado = (await req('GET', '/api/admin/totens', { token })).body.find((x: any) => x.id === id);
   assert.deepEqual([editado.nome, editado.local, editado.limite_w], ['Academia Atletic Centro', null, 8]);
@@ -373,7 +373,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
 
 /** Tuya falsa com uma tomada: comandos, timers na nuvem e relay_status. */
 async function tuyaFalsa(t: any) {
-  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', comandos: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
+  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', comandos: [] as any[], logs: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
   const tuya = createServer((rq, res) => {
     let corpo = '';
     rq.on('data', (c) => (corpo += c));
@@ -403,7 +403,7 @@ async function tuyaFalsa(t: any) {
           return ok(true);
         }
       }
-      if (u.pathname === '/v2.0/cloud/thing/tomada2/logs') return ok({ logs: [] });
+      if (u.pathname === '/v2.0/cloud/thing/tomada2/logs') return ok({ logs: f.logs });
       res.statusCode = 404;
       res.end('{}');
     });
@@ -618,6 +618,87 @@ test('monitor: estado, consumo, alertas no Telegram, Tuya fora do ar e venciment
   await banco`delete from config where chave like 'tuya_%'`;
   await req('DELETE', `/api/admin/totens/${id}`);
   await req('DELETE', `/api/admin/totens/${semTomada}`);
+});
+
+test('tomadas: ligada fora do horário volta a desligar; TV apagada no horário reinicia a tomada sozinha', async (t) => {
+  const { f, banco } = await tuyaFalsa(t);
+  const tg = await telegramFalso(t);
+  await banco`update totens set tomada_id = null where tomada_id is not null`;
+  const { app, req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const { id } = (await req('POST', '/api/admin/totens', { nome: 'Totem Vigia' })).body;
+  await req('PUT', `/api/admin/totens/${id}/tomada`, { tomada_id: 'tomada2' });
+  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: abreDaqui(600) }); // fechado agora
+  await app.seguirHorarios();
+  await app.seguirHorarios(); // conferida desligada
+  assert.equal(f.ligada, false);
+
+  // Fora do horário alguém liga (botão da tomada, app, automação): na leitura seguinte o sistema desliga de novo e avisa
+  f.ligada = true;
+  f.logs = [{ code: 'switch_1', value: 'true', event_time: Date.now() - 5 }]; // depois do desligar do horário
+  let n = f.comandos.length;
+  await app.monitorar();
+  await app.seguirHorarios();
+  assert.deepEqual(f.comandos.slice(n).map((c) => c.switch_1), [false]);
+  assert.equal(f.ligada, false);
+  assert.equal(tg.msgs.at(-1), `🔌 Totem Vigia foi ligado fora do horário (botão da tomada ou app). O sistema desligou de novo.
+Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
+  const eventos = (await req('GET', `/api/admin/totens/${id}/tomada`)).body.eventos.slice(0, 2).map((e: any) => [e.origem, e.ligada, e.quem]);
+  assert.deepEqual(eventos, [['horario', false, 'Ligada fora do horário'], ['tomada', true, null]]);
+  await app.seguirHorarios();
+  assert.equal(f.comandos.length, n + 1); // conferida: não manda de novo
+
+  // Ligar pelo painel fora do horário é de propósito: fica ligada
+  assert.equal((await req('POST', `/api/admin/totens/${id}/tomada`, { ligar: true })).status, 200);
+  n = f.comandos.length;
+  await app.seguirHorarios();
+  await app.monitorar();
+  await app.seguirHorarios();
+  assert.deepEqual([f.comandos.length, f.ligada], [n, true]);
+
+  // No horário (24 h), TV em standby (7 W, abaixo dos 20 W do totem): aos 10 min o sistema reinicia a tomada (corta 15 s)
+  // para acordar a TV, no máximo 2 vezes, 10 min uma da outra; depois disso só o alerta
+  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: null });
+  await app.seguirHorarios();
+  f.potencia = 70;
+  const T = Date.now(), M = 60_000;
+  const reinicios = () => f.comandos.filter((c) => c.switch_1 === false && c.countdown_1 === 15).length;
+  await app.monitorar(T);
+  await app.monitorar(T + 5 * M);
+  assert.equal(reinicios(), 0);
+  await app.monitorar(T + 10 * M);
+  assert.equal(reinicios(), 1);
+  assert.equal(tg.msgs.at(-1), `🔄 Totem Vigia — TV apagada há 10 min (7 W, abaixo de 20 W). Reiniciei a tomada (energia cortada por 15 s) para acordar a TV. Tentativa 1 de 2.
+Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
+  f.ligada = true; // a própria tomada religa depois dos 15 s
+  await app.monitorar(T + 13 * M);
+  assert.equal(reinicios(), 1);
+  await app.monitorar(T + 20 * M);
+  assert.equal(reinicios(), 2);
+  f.ligada = true;
+  const antes = tg.msgs.length;
+  await app.monitorar(T + 25 * M);
+  assert.equal(tg.msgs.length, antes); // espera o segundo reinício fazer efeito
+  await app.monitorar(T + 30 * M);
+  assert.equal(reinicios(), 2);
+  assert.ok(tg.msgs.at(-1)!.startsWith('⚠ Totem Vigia — TV SEM CONSUMO há 30 min'), tg.msgs.at(-1));
+
+  // TV de volta: fecha o alerta; um problema novo começa a contagem de novo
+  f.potencia = 620;
+  await app.monitorar(T + 33 * M);
+  assert.ok(tg.msgs.at(-1)!.startsWith('✅ Totem Vigia voltou ao normal'), tg.msgs.at(-1));
+  f.potencia = 70;
+  await app.monitorar(T + 40 * M);
+  await app.monitorar(T + 50 * M);
+  assert.equal(reinicios(), 3);
+  // O reinício resolveu: avisa que a TV voltou
+  f.ligada = true;
+  f.potencia = 620;
+  await app.monitorar(T + 53 * M);
+  assert.equal(tg.msgs.at(-1), `✅ Totem Vigia: a TV voltou depois do reinício automático.
+Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
+  await req('DELETE', `/api/admin/totens/${id}`);
 });
 
 test('principal: resumo dos totens, consumo do dia e alertas recentes', async (t) => {
