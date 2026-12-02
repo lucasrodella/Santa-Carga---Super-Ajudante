@@ -51,7 +51,7 @@ export function EnvioPdfs({ empresa, onGravado, onFechar }: { empresa?: { id: nu
   async function gravar(c: Cartao) {
     if (!c.lido) return;
     mudar(c.chave, { estado: 'gravando', erro: undefined });
-    const terminais = Object.fromEntries(Object.entries(c.escolhas).filter(([, v]) => v).map(([k, v]) => [k, v === 'novo' ? 'novo' : Number(v)]));
+    const terminais = Object.fromEntries(Object.entries(c.escolhas).filter(([, v]) => v).map(([k, v]) => [k, v === 'novo' || v === 'ignorar' ? v : Number(v)]));
     const cliente = c.cliente === 'novo' ? { cliente: c.novo } : { cliente_id: Number(c.cliente) };
     const escolhas = encodeURIComponent(JSON.stringify({ ...cliente, terminais }));
     try {
@@ -64,6 +64,8 @@ export function EnvioPdfs({ empresa, onGravado, onFechar }: { empresa?: { id: nu
       mudar(c.chave, { estado: 'pronto', erro: e.message });
     }
   }
+  // Exibições que entram: o total do PDF menos os terminais marcados para não contar
+  const contadas = (c: Cartao) => c.lido!.total - c.lido!.terminais.filter((t) => c.escolhas[t.terminal] === 'ignorar').reduce((s, t) => s + t.quantidade, 0);
   const prontos = cartoes.filter((c) => c.estado === 'pronto' && c.lido);
   const nomeDe = (c: Cartao) => (empresa ? empresa.nome : c.cliente === 'novo' ? c.novo : clientes.find((x) => String(x.id) === c.cliente)?.nome ?? '');
   async function gravarTodos() { for (const c of prontos) await gravar(c); }
@@ -100,7 +102,7 @@ export function EnvioPdfs({ empresa, onGravado, onFechar }: { empresa?: { id: nu
             <Button variant="ghost" size="icon-sm" aria-label={`Tirar ${c.arquivo.name}`} onClick={() => setCartoes((cs) => cs.filter((x) => x.chave !== c.chave))}><X /></Button>
           </div>
           {c.estado === 'lendo' && <div className="text-[13px] text-muted-foreground">Lendo o PDF…</div>}
-          {c.estado === 'gravado' && <div className="text-[13px] font-medium text-emerald-600 dark:text-emerald-400">Gravado: {num(c.lido!.total)} exibições de {nomeDe(c)}.</div>}
+          {c.estado === 'gravado' && <div className="text-[13px] font-medium text-emerald-600 dark:text-emerald-400">Gravado: {num(contadas(c))} exibições de {nomeDe(c)}.</div>}
           <Erro>{c.erro}</Erro>
           {c.lido && c.estado !== 'gravado' && (
             <>
@@ -125,6 +127,7 @@ export function EnvioPdfs({ empresa, onGravado, onFechar }: { empresa?: { id: nu
                 </div>}
                 <div className="num text-sm">
                   <span className="text-[22px] font-medium">{num(c.lido.total)}</span> <span className="text-muted-foreground">exibições, confere com o total do PDF</span>
+                  {contadas(c) !== c.lido.total && <div className="text-[13px] text-muted-foreground">Entram <span className="font-medium text-foreground">{num(contadas(c))}</span>: os terminais em “Não contar” ficam de fora.</div>}
                 </div>
               </div>
               {c.lido.ja_importado && <div className="rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">Esta campanha já tem exibições nesse período: gravar substitui pelos números deste PDF.</div>}
@@ -138,6 +141,7 @@ export function EnvioPdfs({ empresa, onGravado, onFechar }: { empresa?: { id: nu
                       <option value="">Escolha o totem</option>
                       {totens.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
                       <option value="novo">Criar totem “{t.nome || `Terminal ${t.terminal}`}”</option>
+                      <option value="ignorar">Não contar (totem de teste ou errado)</option>
                     </Select>
                   </div>
                 ))}

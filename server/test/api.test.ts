@@ -1003,6 +1003,19 @@ test('parceiro do totem e cliente escolhido no envio', async (t) => {
   assert.equal(naoExiste.body.erro, 'O cadastro escolhido não existe.');
 });
 
+test('envio: terminal ignorado (totem de teste) fica fora das exibições', async (t) => {
+  const { req, gravar } = await abrirVeiculacao(t);
+  const pdf = relatorioFalso({ id: 'EEEEEEEE-0000-0000-0000-000000000002', campanha: 'Ign Anúncio - Vídeo',
+    dias: [{ dia: '01/10/2026', linhas: [['0648/83', 'Ign Totem', 50], ['0648/84', '', 4]] }] });
+  const g = await gravar(pdf, { cliente: 'Ign Anúncio', terminais: { '0648/83': 'novo', '0648/84': 'ignorar' } });
+  assert.equal(g.status, 200);
+  const pagina = (await req('GET', `/api/admin/clientes/${g.body.anunciante_id}?mes=2026-10`)).body;
+  assert.equal(pagina.total, 50);
+  assert.deepEqual(pagina.por_totem.map((x: any) => x.nome), ['Ign Totem']);
+  // Nenhum totem foi criado nem ligado ao terminal ignorado
+  assert.ok(!(await req('GET', '/api/admin/totens')).body.some((x: any) => x.terminal === '0648/84'));
+});
+
 test('imagens: enviar, baixar, trocar o logo e apagar', async (t) => {
   const { app, req, gravar } = await abrirVeiculacao(t);
   const { token } = (await app.inject({ method: 'POST', url: '/api/login', payload: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).json();

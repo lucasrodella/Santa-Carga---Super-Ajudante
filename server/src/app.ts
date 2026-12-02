@@ -710,10 +710,11 @@ export async function criarApp() {
       if (escolhido === null && (!cliente || cliente.length > 100)) return reply.code(400).send({ erro: 'Informe o nome do cliente (até 100 letras).' });
       const terminais = await terminaisDo(r);
       const totens = await sql`select id, nome, terminal from totens`;
-      const novos = new Set<string>();
+      const novos = new Set<string>(), ignorados = new Set<string>();
       for (const t of terminais) {
         const escolha = e.terminais?.[t.terminal];
         if (escolha === 'novo') { novos.add(t.terminal); continue; }
+        if (escolha === 'ignorar') { ignorados.add(t.terminal); continue; } // totem de teste ou errado: as exibições dele ficam de fora
         if (escolha !== undefined) {
           const x = totens.find((y) => y.id === escolha);
           if (!x) return reply.code(400).send({ erro: `O totem escolhido para o terminal ${t.terminal} não existe.` });
@@ -736,6 +737,7 @@ export async function criarApp() {
           on conflict (id) do update set anunciante_id = excluded.anunciante_id, nome = excluded.nome, tipo = excluded.tipo`;
         const totemDo = new Map<string, number>();
         for (const t of terminais) {
+          if (ignorados.has(t.terminal)) continue;
           if (novos.has(t.terminal)) {
             totemDo.set(t.terminal, (await tx`insert into totens (nome, terminal) values (${t.nome || `Terminal ${t.terminal}`}, ${t.terminal}) returning id`)[0].id);
           } else {
@@ -744,7 +746,7 @@ export async function criarApp() {
           }
         }
         await tx`delete from exibicoes where campanha_id = ${r.campanha.id} and dia between ${r.inicio} and ${r.fim}`;
-        const linhas = r.linhas.map((l) => ({ campanha_id: r.campanha.id, totem_id: totemDo.get(l.terminal), dia: l.dia, quantidade: l.quantidade }));
+        const linhas = r.linhas.filter((l) => !ignorados.has(l.terminal)).map((l) => ({ campanha_id: r.campanha.id, totem_id: totemDo.get(l.terminal), dia: l.dia, quantidade: l.quantidade }));
         for (let i = 0; i < linhas.length; i += 1000) // dois terminais no mesmo totem: soma
           await tx`insert into exibicoes ${tx(linhas.slice(i, i + 1000))} on conflict (campanha_id, totem_id, dia) do update set quantidade = exibicoes.quantidade + excluded.quantidade`;
         await tx`insert into importacoes (campanha_id, inicio, fim, emissao, total, arquivo, quem) values (${r.campanha.id}, ${r.inicio}, ${r.fim}, ${r.emissao}, ${r.total}, ${q.arquivo ?? null}, ${quem})`;
