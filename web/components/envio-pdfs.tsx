@@ -17,7 +17,8 @@ type Cartao = { chave: number; arquivo: File; estado: 'lendo' | 'pronto' | 'grav
 const num = (n: number) => n.toLocaleString('pt-BR');
 let proxima = 0;
 
-export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) => void; onFechar: () => void }) {
+// empresa: aberto na página da empresa, os PDFs vão para ela (sem escolher a empresa em cada PDF)
+export function EnvioPdfs({ empresa, onGravado, onFechar }: { empresa?: { id: number; nome: string }; onGravado: (mes: string) => void; onFechar: () => void }) {
   const [cartoes, setCartoes] = useState<Cartao[]>([]);
   const [totens, setTotens] = useState<{ id: number; nome: string }[]>([]);
   const [clientes, setClientes] = useState<{ id: number; nome: string }[]>([]);
@@ -41,7 +42,7 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
         continue;
       }
       api<Lido>('/admin/veiculacao/ler', { method: 'POST', body: new Blob([arquivo], { type: 'application/pdf' }) })
-        .then((lido) => mudar(chave, { estado: 'pronto', lido, cliente: lido.cliente.id ? String(lido.cliente.id) : 'novo', novo: lido.cliente.nome,
+        .then((lido) => mudar(chave, { estado: 'pronto', lido, cliente: empresa ? String(empresa.id) : lido.cliente.id ? String(lido.cliente.id) : 'novo', novo: lido.cliente.nome,
           escolhas: Object.fromEntries(lido.terminais.map((t) => [t.terminal, t.totem_id ? String(t.totem_id) : ''])) }))
         .catch((e) => mudar(chave, { estado: 'pronto', erro: e.message }));
     }
@@ -64,14 +65,14 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
     }
   }
   const prontos = cartoes.filter((c) => c.estado === 'pronto' && c.lido);
-  const nomeDe = (c: Cartao) => (c.cliente === 'novo' ? c.novo : clientes.find((x) => String(x.id) === c.cliente)?.nome ?? '');
+  const nomeDe = (c: Cartao) => (empresa ? empresa.nome : c.cliente === 'novo' ? c.novo : clientes.find((x) => String(x.id) === c.cliente)?.nome ?? '');
   async function gravarTodos() { for (const c of prontos) await gravar(c); }
 
   return (
     <Card className="sem-impressao grid gap-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="m-0 text-[17px] font-semibold tracking-[-0.02em]">Enviar PDFs de inserções</h2>
+          <h2 className="m-0 text-[17px] font-semibold tracking-[-0.02em]">Enviar PDFs de inserções{empresa && ` de ${empresa.nome}`}</h2>
           <p className="m-0 mt-1 text-[13px] text-muted-foreground">O "Relatório de Inserções Analítico" baixado no sistema da Santa Carga. Pode enviar vários de uma vez.</p>
         </div>
         <Button variant="ghost" size="icon-sm" aria-label="Fechar envio de PDFs" onClick={onFechar}><X /></Button>
@@ -103,8 +104,13 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
           <Erro>{c.erro}</Erro>
           {c.lido && c.estado !== 'gravado' && (
             <>
+              {empresa && c.lido.cliente.id && c.lido.cliente.id !== empresa.id && (
+                <div className="rounded-xl bg-amber-500/10 px-3 py-2 text-[13px] text-amber-700 dark:text-amber-300">
+                  Este PDF parece ser de {c.lido.cliente.nome}. Confira se é o PDF certo: gravar coloca as exibições em {empresa.nome}.
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                <div className="grid gap-3 sm:grid-cols-2">
+                {!empresa && <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Empresa do anúncio">
                     <Select value={c.cliente} onChange={(e) => mudar(c.chave, { cliente: e.target.value })}>
                       {clientes.map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}
@@ -116,7 +122,7 @@ export function EnvioPdfs({ onGravado, onFechar }: { onGravado: (mes: string) =>
                       <Input value={c.novo} maxLength={100} onChange={(e) => mudar(c.chave, { novo: e.target.value })} />
                     </Field>
                   )}
-                </div>
+                </div>}
                 <div className="num text-sm">
                   <span className="text-[22px] font-medium">{num(c.lido.total)}</span> <span className="text-muted-foreground">exibições, confere com o total do PDF</span>
                 </div>

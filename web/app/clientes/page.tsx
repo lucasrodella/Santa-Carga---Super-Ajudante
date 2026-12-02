@@ -2,13 +2,12 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Building2, ChevronRight, FileUp, Plus } from 'lucide-react';
+import { Building2, ChevronRight, Plus } from 'lucide-react';
 import { EmpresaForm, type Empresa } from '@/components/empresa-form';
-import { EnvioPdfs } from '@/components/envio-pdfs';
 import { Situacao } from '@/components/situacao';
 import { Button } from '@/components/ui/button';
 import { Card, CardTitle, Erro, Vazio } from '@/components/ui/card';
-import { Field, Select } from '@/components/ui/input';
+import { Select } from '@/components/ui/input';
 import { Segmented } from '@/components/ui/segmented';
 import { api } from '@/lib/api';
 import { meses, nomeMes } from '@/lib/meses';
@@ -23,39 +22,32 @@ export default function Clientes() {
   const [aba, setAba] = useState(0);
   const [lista, setLista] = useState<Linha[] | null>(null);
   const [erro, setErro] = useState('');
-  const [painel, setPainel] = useState<'' | 'pdfs' | 'novo'>('');
-  const [versao, setVersao] = useState(0);
+  const [novo, setNovo] = useState(false);
 
   useEffect(() => {
     setErro('');
     api<Linha[]>(`/admin/clientes?mes=${mes}`).then(setLista).catch((e) => setErro(e.message));
-  }, [mes, versao]);
+  }, [mes]);
 
   const vistos = lista?.filter((e) => aba === 0 || (aba === 1 ? e.cliente : e.parceiro)) ?? [];
 
   return (
     <div className="grid gap-4">
-      <Card className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_200px] sm:items-end">
-        <Segmented label="Mostrar" items={ABAS} value={aba} onChange={setAba} className="justify-self-start" />
-        <Field label="Exibições no mês">
-          <Select value={mes} onChange={(e) => setMes(e.target.value)}>
-            {meses.map((m) => <option key={m} value={m}>{nomeMes(m)}</option>)}
+      {/* Mesma barra da página de Totens: botão à esquerda, filtros à direita */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button className="w-full sm:w-auto" onClick={() => setNovo(true)}><Plus /> Novo cadastro</Button>
+        <div className="ml-auto flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <Segmented label="Mostrar" items={ABAS} value={aba} onChange={setAba} className="w-full auto-cols-fr sm:w-auto sm:auto-cols-auto" />
+          <Select aria-label="Exibições no mês" title="Mês das exibições" value={mes} onChange={(e) => setMes(e.target.value)} className="w-full sm:w-52">
+            {meses.map((m) => <option key={m} value={m}>Exibições de {nomeMes(m).toLowerCase()}</option>)}
           </Select>
-        </Field>
-        <div className="flex flex-wrap gap-2 sm:col-span-2">
-          <Button type="button" onClick={() => setPainel('novo')}><Plus /> Novo cadastro</Button>
-          <Button type="button" variant="outline" onClick={() => setPainel('pdfs')}><FileUp /> Enviar PDFs</Button>
         </div>
-      </Card>
+      </div>
 
-      {painel === 'pdfs' && (
-        <EnvioPdfs onFechar={() => setPainel('')}
-          onGravado={(m) => { if (meses.includes(m) && m !== mes) setMes(m); else setVersao((v) => v + 1); }} />
-      )}
-      {painel === 'novo' && (
+      {novo && (
         <Card>
           <CardTitle>Novo cadastro</CardTitle>
-          <div className="mt-4"><EmpresaForm onCancelar={() => setPainel('')} onSalvo={(id) => router.push(`/clientes/empresa?id=${id}&mes=${mes}`)} /></div>
+          <div className="mt-4"><EmpresaForm onCancelar={() => setNovo(false)} onSalvo={(id) => router.push(`/clientes/empresa?id=${id}&mes=${mes}`)} /></div>
         </Card>
       )}
 

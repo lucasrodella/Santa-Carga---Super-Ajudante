@@ -2,8 +2,9 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Copy, Download, MonitorPlay, Pencil, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Download, FileUp, MonitorPlay, Pencil, Trash2 } from 'lucide-react';
 import { EmpresaForm, type Empresa } from '@/components/empresa-form';
+import { EnvioPdfs } from '@/components/envio-pdfs';
 import { Imagens, ROTULO, type Imagem } from '@/components/imagens';
 import { Situacao } from '@/components/situacao';
 import { GraficoLinha } from '@/components/ui/analytics-bento';
@@ -41,6 +42,7 @@ export default function PaginaDaEmpresa() {
   const [texto, setTexto] = useState('');
   const [gerais, setGerais] = useState<Imagem[]>([]);
   const [editando, setEditando] = useState(false);
+  const [enviando, setEnviando] = useState(false);
   const [copiado, setCopiado] = useState(false);
   const [erro, setErro] = useState('');
   const [versao, setVersao] = useState(0);
@@ -144,12 +146,18 @@ export default function PaginaDaEmpresa() {
             )}
           </Card>
 
+          {enviando && (
+            <EnvioPdfs empresa={empresa} onFechar={() => setEnviando(false)}
+              onGravado={(m) => { if (meses.includes(m) && m !== mes) setMes(m); else setVersao((v) => v + 1); }} />
+          )}
+
           <Card>
-            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_240px] sm:items-end">
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_200px] sm:items-end">
               <div>
                 <CardTitle>Relatório de veiculação</CardTitle>
                 <CardDescription className="mt-1">Exibições dos anúncios de {empresa.nome}, lidas dos PDFs enviados.</CardDescription>
               </div>
+              <Button variant="outline" onClick={() => setEnviando(true)} disabled={enviando}><FileUp /> Enviar PDFs</Button>
               <Field label="Mês">
                 <Select value={mes} onChange={(e) => setMes(e.target.value)}>
                   {meses.map((m) => <option key={m} value={m}>{nomeMes(m)}</option>)}
