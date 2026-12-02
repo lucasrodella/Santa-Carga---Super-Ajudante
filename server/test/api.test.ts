@@ -817,7 +817,10 @@ test('cadastro de empresas: criar, editar, marcas e excluir', async (t) => {
   assert.equal(repetido.body.erro, 'Já existe um cadastro com esse nome.');
   const semMarca = await req('POST', '/api/admin/clientes', { nome: 'Emp Sem Marca', cliente: false, parceiro: false });
   assert.equal(semMarca.status, 400);
-  assert.equal(semMarca.body.erro, 'Marque se é cliente, parceiro ou os dois.');
+  assert.equal(semMarca.body.erro, 'Escolha se é cliente ou parceiro.');
+  // Ou é cliente ou é parceiro: os dois juntos não
+  const osDois = await req('POST', '/api/admin/clientes', { nome: 'Emp Os Dois', cliente: true, parceiro: true });
+  assert.deepEqual([osDois.status, osDois.body.erro], [400, 'Escolha se é cliente ou parceiro.']);
 
   // Editar substitui o cadastro inteiro
   assert.equal((await req('PUT', `/api/admin/clientes/${c.body.id}`, { nome: 'Emp Cliente', cliente: true, parceiro: false, endereco: 'Rua A, 1', observacoes: 'Paga em dia' })).status, 200);

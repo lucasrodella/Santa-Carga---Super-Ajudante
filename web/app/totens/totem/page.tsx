@@ -75,7 +75,7 @@ export default function PaginaDoTotem() {
               <form onSubmit={salvarEdicao} className="grid gap-3 sm:grid-cols-2 sm:items-end lg:grid-cols-[1fr_1fr_1fr_160px_auto]">
                 <Field label="Nome"><Input required maxLength={100} value={editando.nome} onChange={(e) => setEditando({ ...editando, nome: e.target.value })} autoFocus /></Field>
                 <Field label="Local"><Input maxLength={200} placeholder="Rua, bairro" value={editando.local ?? ''} onChange={(e) => setEditando({ ...editando, local: e.target.value })} /></Field>
-                <Field label="Parceiro (onde fica)">
+                <Field label="Parceiro">
                   <Select value={editando.parceiro_id ? String(editando.parceiro_id) : ''} onChange={(e) => setEditando({ ...editando, parceiro_id: e.target.value ? Number(e.target.value) : null })}>
                     <option value="">Nenhum</option>
                     {parceiros.filter((x) => x.parceiro).map((x) => <option key={x.id} value={x.id}>{x.nome}</option>)}

@@ -60,7 +60,7 @@ export async function criarApp() {
   // Coluna que veio depois do banco criado: código do terminal na Santa Carga ('0648/02'), um por totem
   if (!(await sql`select 1 from pragma_table_info('totens') where name = 'terminal'`).length) await sql.unsafe('alter table totens add column terminal text');
   await sql.unsafe('create unique index if not exists totens_terminal on totens (terminal)');
-  // Cadastro de empresas (cliente e/ou parceiro, só contato) e o parceiro onde fica cada totem
+  // Cadastro de empresas (cliente ou parceiro, só contato) e o parceiro onde fica cada totem
   const colunas = async (t: string) => new Set((await sql`select name from pragma_table_info(${t})`).map((c) => c.name));
   const emAnunciantes = await colunas('anunciantes');
   for (const [c, tipo] of [['cliente', 'int not null default 1'], ['parceiro', 'int not null default 0'], ['documento', 'text'], ['responsavel', 'text'],
@@ -691,7 +691,7 @@ export async function criarApp() {
     const mesValido = { type: 'object', required: ['mes'], properties: { mes: formatoMes } };
     const diasDoMes = (mes: string) => [`${mes}-01`, `${mes}-31`]; // dia é texto AAAA-MM-DD: o dia 31 cobre qualquer mês
 
-    // Cadastro de empresas (tabela anunciantes): cliente que anuncia e/ou parceiro onde ficam os totens; só contato
+    // Cadastro de empresas (tabela anunciantes): cliente que anuncia ou parceiro onde ficam os totens; só contato
     const texto = (max: number) => ({ type: 'string', maxLength: max });
     const empresa = {
       type: 'object', required: ['nome', 'cliente', 'parceiro'], additionalProperties: false,
@@ -703,7 +703,7 @@ export async function criarApp() {
     async function conferirEmpresa(b: Empresa, reply: any, outroQue: number | null) {
       const nome = b.nome.trim();
       if (!nome) return reply.code(400).send({ erro: 'Informe o nome.' });
-      if (!b.cliente && !b.parceiro) return reply.code(400).send({ erro: 'Marque se é cliente, parceiro ou os dois.' });
+      if (b.cliente === b.parceiro) return reply.code(400).send({ erro: 'Escolha se é cliente ou parceiro.' }); // um ou outro, nunca os dois
       if ((await sql`select nome from anunciantes where id is not ${outroQue}`).some((a) => semAcento(a.nome) === semAcento(nome)))
         return reply.code(409).send({ erro: 'Já existe um cadastro com esse nome.' });
       const v = (k: keyof Empresa) => (b[k] as string | undefined)?.trim() || null;

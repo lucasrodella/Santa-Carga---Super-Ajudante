@@ -1,5 +1,5 @@
 'use client';
-// Formulário do cadastro de empresa: cliente (anuncia) e/ou parceiro (onde ficam os totens), só contato.
+// Formulário do cadastro de empresa: cliente que anuncia ou parceiro onde ficam os totens, só contato.
 import { useState } from 'react';
 import { Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -42,14 +42,14 @@ export function EmpresaForm({ inicial, onSalvo, onCancelar }: { inicial?: Empres
   return (
     <form onSubmit={salvar} className="grid gap-4">
       <div className="grid gap-3 sm:grid-cols-2">
-        {texto('nome', 'Nome (vai na imagem do relatório)', { required: true, maxLength: 100, autoFocus: true })}
+        {texto('nome', 'Nome', { required: true, maxLength: 100, autoFocus: true })}
         <fieldset className="grid content-start gap-1.5 text-[13px] text-muted-foreground">
           <legend className="mb-1.5">Tipo</legend>
           <div className="flex h-9 flex-wrap items-center gap-x-5 gap-y-2 text-sm text-foreground">
             {(['cliente', 'parceiro'] as const).map((k) => (
               <label key={k} className="inline-flex items-center gap-2">
-                <input type="checkbox" className="size-4 accent-foreground" checked={f[k]} onChange={(e) => mudar({ [k]: e.target.checked })} />
-                {k === 'cliente' ? 'Cliente (anuncia)' : 'Parceiro (tem totem)'}
+                <input type="radio" name="tipo" className="size-4 accent-foreground" checked={f[k]} onChange={() => mudar({ cliente: k === 'cliente', parceiro: k === 'parceiro' })} />
+                {k === 'cliente' ? 'Cliente' : 'Parceiro'}
               </label>
             ))}
           </div>
@@ -65,7 +65,7 @@ export function EmpresaForm({ inicial, onSalvo, onCancelar }: { inicial?: Empres
       </div>
       <Erro>{erro}</Erro>
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={salvando || (!f.cliente && !f.parceiro)}><Save /> {salvando ? 'Salvando…' : 'Salvar'}</Button>
+        <Button type="submit" disabled={salvando || f.cliente === f.parceiro}><Save /> {salvando ? 'Salvando…' : 'Salvar'}</Button>
         <Button type="button" variant="ghost" onClick={onCancelar}>Cancelar</Button>
       </div>
     </form>

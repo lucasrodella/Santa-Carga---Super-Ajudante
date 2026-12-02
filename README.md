@@ -30,8 +30,9 @@ O sistema roda no PC do escritório. Os celulares entram pela **Tailscale**, sem
 Um cadastro só de empresas, com o contato (CNPJ/CPF, responsável, WhatsApp, e-mail, endereço e observações). Cada uma é marcada como:
 
 - **Cliente**: anuncia nos totens;
-- **Parceiro**: é o local onde fica o totem e passa os vídeos dele de graça em troca do espaço;
-- ou as duas coisas.
+- **Parceiro**: é o local onde fica o totem e passa os vídeos dele de graça em troca do espaço.
+
+Ou é um, ou é o outro.
 
 Cadastre em **Clientes → Novo cadastro**. Para ligar um totem ao parceiro, abra o totem, clique no lápis e escolha o **Parceiro**. Uma empresa com totens não pode ser desmarcada como parceiro, e uma empresa com campanhas gravadas não pode ser excluída.
 
