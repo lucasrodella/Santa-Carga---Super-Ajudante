@@ -22,6 +22,8 @@ create table if not exists totens (
   tomada_conferida integer not null default 0,
   -- 1 = ligada fora do horário (botão, app, queda de energia) o sistema desliga de novo; 0 = só liga e desliga na virada do horário
   vigiar integer not null default 1,
+  -- Tolerância: ligada fora do horário depois do fechamento fica ligada até esta hora ('HH:MM'); null = desliga na hora
+  vigiar_apos text,
   -- Abaixo deste consumo (W), com a tomada ligada, a TV não está funcionando
   limite_w real not null default 20,
   -- Problema que o monitor está vendo agora (offline, desligada, sem_consumo) e desde quando

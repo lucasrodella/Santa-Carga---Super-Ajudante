@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { buscarFeriados, esquemaHorarios, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
+import { buscarFeriados, esquemaHorarios, antesDoLimite, faixaDoHorario, ligada, ligadaDesde, segundosAteDesligar, segundosAteLigar, type Horarios } from './horarios.ts';
 import { LIMIAR_MIN, TOLERANCIA_ABRIR_MIN, decidirAlerta, mensagem, problemaDa, type Problema } from './alertas.ts';
 import { enviarTelegram, telegramConfigurado } from './telegram.ts';
 import { kwhDoPeriodo } from './relatorio.ts';
@@ -69,6 +69,7 @@ export async function criarApp() {
   const emTotens = await colunas('totens');
   if (!emTotens.has('parceiro_id')) await sql.unsafe('alter table totens add column parceiro_id int references anunciantes(id) on delete set null');
   if (!emTotens.has('vigiar')) await sql.unsafe('alter table totens add column vigiar integer not null default 1');
+  if (!emTotens.has('vigiar_apos')) await sql.unsafe('alter table totens add column vigiar_apos text');
 
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test', logController: new LogsEmPortugues() });
   app.addHook('onClose', () => sql.end());
@@ -184,7 +185,7 @@ export async function criarApp() {
   }
   async function seguirHorariosAgora() {
     const feriados = await feriadosProximos();
-    const totens = await sql`select id, nome, tomada_id, tomada_alvo, tomada_pedido, tomada_conferida, vigiar, horarios, uf, cidade_ibge from totens where tomada_id is not null`;
+    const totens = await sql`select id, nome, tomada_id, tomada_alvo, tomada_pedido, tomada_conferida, vigiar, vigiar_apos, horarios, uf, cidade_ibge from totens where tomada_id is not null`;
     for (const t of totens) {
       const fer = feriadosDoTotem(t, feriados);
       const deveLigar = ligada(t.horarios as Horarios | null, fer); // sem horário = sempre ligada
@@ -221,7 +222,9 @@ export async function criarApp() {
       // Fora do horário, já desligada e conferida, e alguém ligou por fora (botão, app, automação): desliga de novo e avisa.
       // Ligar pelo painel fora do horário é de propósito (o pedido é ligar) e fica ligada. Vigiar desligado no painel: fica ligada
       const fer = feriadosDoTotem(t, feriados);
-      if (t.vigiar && t.tomada_conferida && e.ligada && !p.ligar && !ligada(t.horarios as Horarios | null, fer)) {
+      // Com tolerância (vigiar_apos), ligada por fora depois do fechamento fica ligada até essa hora
+      if (t.vigiar && t.tomada_conferida && e.ligada && !p.ligar && !ligada(t.horarios as Horarios | null, fer)
+        && !(t.vigiar_apos && antesDoLimite(t.horarios as Horarios | null, fer, t.vigiar_apos))) {
         // Reconectou há pouco: a energia caiu e voltou e a tomada religou sozinha (ela ignora o "ficar desligada")
         const queda = await reconectouDesde(t.tomada_id, Math.max(p.aceito_em ?? p.desde, Date.now() - 10 * 60_000)).catch(() => false);
         const novo: Pedido = { ligar: false, origem: 'horario', quem: queda ? 'Queda de energia fora do horário' : 'Ligada fora do horário', desde: Date.now(), aceito_em: null };
@@ -604,7 +607,7 @@ export async function criarApp() {
     });
 
     admin.get('/totens/:id/tomada', { schema: { params: id } }, async (req, reply) => {
-      const [totem] = await sql`select id, tomada_id, tomada_pedido, tomada_conferida, vigiar, timers_em, timers_erro from totens where id = ${(req.params as any).id}`;
+      const [totem] = await sql`select id, tomada_id, tomada_pedido, tomada_conferida, vigiar, vigiar_apos, timers_em, timers_erro from totens where id = ${(req.params as any).id}`;
       if (!totem) return reply.code(404).send({ erro: 'Totem não encontrado' });
       if (!totem.tomada_id) return { tomada_id: null };
       const eventos = await sql`select em, ligada, origem, quem from tomada_eventos where totem_id = ${totem.id} order by em desc limit 100`; // 10 páginas de 10 no painel; os mais antigos somem
@@ -613,15 +616,19 @@ export async function criarApp() {
       // Pedido ainda não conferido na tomada: o painel mostra que o sistema está de olho
       const p = totem.tomada_pedido as Pedido | null;
       const aguardando = p && !totem.tomada_conferida ? { ligar: p.ligar, desde: new Date(p.desde).toISOString() } : null;
-      return { tomada_id: totem.tomada_id, ...estado, aguardando, vigiar: Boolean(totem.vigiar), timers_em: totem.timers_em, timers_erro: totem.timers_erro, eventos };
+      return { tomada_id: totem.tomada_id, ...estado, aguardando, vigiar: Boolean(totem.vigiar), vigiar_apos: totem.vigiar_apos, timers_em: totem.timers_em, timers_erro: totem.timers_erro, eventos };
     });
 
     // Desligar de novo o que for ligado fora do horário (botão, app, queda de energia), ou só ligar e desligar na virada
     admin.put('/totens/:id/vigiar', {
-      schema: { params: id, body: { type: 'object', required: ['vigiar'], properties: { vigiar: { type: 'boolean' } } } },
+      // apos: hora até a qual a tomada pode ficar ligada depois do fechamento ('HH:MM'); null = desliga na hora; sem o campo = mantém
+      schema: { params: id, body: { type: 'object', required: ['vigiar'], properties: { vigiar: { type: 'boolean' },
+        apos: { type: 'string', nullable: true, pattern: '^([01]\\d|2[0-3]):[0-5]\\d$' } } } },
     }, async (req, reply) => {
-      const [totem] = await sql`update totens set vigiar = ${(req.body as { vigiar: boolean }).vigiar} where id = ${(req.params as any).id} returning id`;
+      const b = req.body as { vigiar: boolean; apos?: string | null };
+      const [totem] = await sql`update totens set vigiar = ${b.vigiar} where id = ${(req.params as any).id} returning id`;
       if (!totem) return reply.code(404).send({ erro: 'Totem não encontrado' });
+      if (b.apos !== undefined) await sql`update totens set vigiar_apos = ${b.apos} where id = ${totem.id}`;
       return { ok: true };
     });
 

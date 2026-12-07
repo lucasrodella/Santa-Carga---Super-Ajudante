@@ -689,6 +689,28 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   assert.deepEqual([f.comandos.length, f.ligada, tg.msgs.length], [n, true, avisos]);
   f.logs = [];
 
+  // Tolerância: fechou há 30 min e o limite é daqui a 1 h. Ligada por fora fica ligada até o limite; "na hora" desliga já
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, apos: '25:00' })).status, 400);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, apos: horaDaqui(60) })).status, 200);
+  assert.equal((await req('GET', `/api/admin/totens/${id}/tomada`)).body.vigiar_apos, horaDaqui(60));
+  const fechouHa30 = { dias: Array.from({ length: 7 }, (_, i) => (i === diaDaqui(-120) ? [[horaDaqui(-120), horaDaqui(-30)]] : [])), feriado: null };
+  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: fechouHa30 });
+  await app.seguirHorarios();
+  await app.seguirHorarios(); // desligada e conferida
+  f.ligada = true;
+  f.logs = [{ code: 'switch_1', value: 'true', event_time: Date.now() }];
+  n = f.comandos.length;
+  await app.monitorar();
+  await app.seguirHorarios();
+  assert.deepEqual([f.comandos.length, f.ligada], [n, true]);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, apos: null })).status, 200);
+  await app.seguirHorarios();
+  assert.deepEqual(f.comandos.slice(n).map((c) => c.switch_1), [false]);
+  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: abreDaqui(600) });
+  await app.seguirHorarios();
+  await app.seguirHorarios();
+  f.logs = [];
+
   // Ligar pelo painel fora do horário é de propósito: fica ligada
   assert.equal((await req('POST', `/api/admin/totens/${id}/tomada`, { ligar: true })).status, 200);
   n = f.comandos.length;
