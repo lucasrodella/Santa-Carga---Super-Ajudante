@@ -689,27 +689,24 @@ Abrir painel: https://pc.ts.net/totens/totem/?id=${id}`);
   assert.deepEqual([f.comandos.length, f.ligada, tg.msgs.length], [n, true, avisos]);
   f.logs = [];
 
-  // Tolerância: fechou há 30 min e o limite é daqui a 1 h. Ligada por fora fica ligada até o limite; "na hora" desliga já
-  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, apos: '25:00' })).status, 400);
-  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, apos: horaDaqui(60) })).status, 200);
-  assert.equal((await req('GET', `/api/admin/totens/${id}/tomada`)).body.vigiar_apos, horaDaqui(60));
-  const fechouHa30 = { dias: Array.from({ length: 7 }, (_, i) => (i === diaDaqui(-120) ? [[horaDaqui(-120), horaDaqui(-30)]] : [])), feriado: null };
-  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: fechouHa30 });
-  await app.seguirHorarios();
-  await app.seguirHorarios(); // desligada e conferida
-  f.ligada = true;
-  f.logs = [{ code: 'switch_1', value: 'true', event_time: Date.now() }];
-  n = f.comandos.length;
+  // Tolerância de 10 min: ligada por fora (ainda ligada aqui) fica ligada 10 min, contados de quando o sistema vê, e aí desliga
+  for (const minutos of [0, 'x', 300]) assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, minutos })).status, 400);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, minutos: 10 })).status, 200);
+  assert.equal((await req('GET', `/api/admin/totens/${id}/tomada`)).body.vigiar_minutos, 10);
+  f.ligada = false;
   await app.monitorar();
-  await app.seguirHorarios();
+  await app.seguirHorarios(); // desligada e conferida
+  f.ligada = true; // alguém liga pelo botão
+  await app.monitorar();
+  n = f.comandos.length;
+  const T0 = Date.now();
+  await app.seguirHorarios(T0);
+  await app.seguirHorarios(T0 + 9 * 60_000);
   assert.deepEqual([f.comandos.length, f.ligada], [n, true]);
-  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, apos: null })).status, 200);
-  await app.seguirHorarios();
+  await app.seguirHorarios(T0 + 10 * 60_000);
   assert.deepEqual(f.comandos.slice(n).map((c) => c.switch_1), [false]);
-  await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: abreDaqui(600) });
-  await app.seguirHorarios();
-  await app.seguirHorarios();
-  f.logs = [];
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/vigiar`, { vigiar: true, minutos: null })).status, 200);
+  assert.equal((await req('GET', `/api/admin/totens/${id}/tomada`)).body.vigiar_minutos, null);
 
   // Ligar pelo painel fora do horário é de propósito: fica ligada
   assert.equal((await req('POST', `/api/admin/totens/${id}/tomada`, { ligar: true })).status, 200);

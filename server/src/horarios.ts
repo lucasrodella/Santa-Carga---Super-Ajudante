@@ -58,20 +58,6 @@ export function ligadaDesde(h: Horarios | null, feriados: Set<string>, agora = D
   return agora - DIA;
 }
 
-/** Fora do horário e ainda antes de `limite` ('HH:MM'), contado desde o último fechamento (até 24 h atrás); '00:00' = meia-noite seguinte. */
-export function antesDoLimite(h: Horarios | null, feriados: Set<string>, limite: string, agora = Date.now()) {
-  if (!h || ligada(h, feriados, agora)) return false;
-  const minuto = Math.floor(agora / 6e4) * 6e4;
-  for (let m = 1; m <= 1440; m++) {
-    if (!ligada(h, feriados, minuto - m * 6e4)) continue;
-    const fechou = minuto - (m - 1) * 6e4;
-    let ate = Math.floor((fechou + FUSO_MS) / DIA) * DIA - FUSO_MS + minutos(limite) * 6e4; // limite no dia do fechamento
-    if (ate <= fechou) ate += DIA;
-    return agora < ate;
-  }
-  return false;
-}
-
 const hhmm = (ms: number) => new Date(ms + FUSO_MS).toISOString().slice(11, 16);
 /** Período ligado de agora ('08:00–18:00'; '24 h' se não desliga). null = fora do horário. Vai no texto do alerta. */
 export function faixaDoHorario(h: Horarios | null, feriados: Set<string>, agora = Date.now()) {

@@ -1,7 +1,7 @@
 // Regras de horário usadas pela tomada (temporizador e timers na nuvem) e pelos alertas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { antesDoLimite, faixaDoHorario, ligadaDesde, segundosAteLigar, timersDoHorario } from '../src/horarios.ts';
+import { faixaDoHorario, ligadaDesde, segundosAteLigar, timersDoHorario } from '../src/horarios.ts';
 
 const em = (s: string) => Date.parse(s + '-03:00');
 const so = (dia: number, lista: [string, string][]) => Array.from({ length: 7 }, (_, i) => (i === dia ? lista : []));
@@ -19,20 +19,6 @@ test('segundosAteLigar: próxima abertura em até 24 h', () => {
   // Feriado: sem lista própria segue o dia normal; com lista vazia fica desligado
   assert.equal(segundosAteLigar(comercial, new Set(['2026-11-09']), em('2026-11-09T07:00:00')), 3600); // feriado: null = dia normal
   assert.equal(segundosAteLigar({ ...comercial, feriado: [] }, new Set(['2026-11-09']), em('2026-11-09T07:00:00')), null);
-});
-
-test('antesDoLimite: depois do fechamento, até a hora escolhida (passa da meia-noite)', () => {
-  const s = new Set<string>();
-  assert.equal(antesDoLimite(comercial, s, '00:00', em('2026-11-09T13:00:00')), true); // fechou às 12:00
-  assert.equal(antesDoLimite(comercial, s, '00:00', em('2026-11-09T23:59:00')), true);
-  assert.equal(antesDoLimite(comercial, s, '00:00', em('2026-11-10T00:00:00')), false);
-  assert.equal(antesDoLimite(comercial, s, '13:00', em('2026-11-09T12:30:00')), true);
-  assert.equal(antesDoLimite(comercial, s, '13:00', em('2026-11-09T13:00:00')), false);
-  assert.equal(antesDoLimite(bar, s, '03:00', em('2026-11-10T02:30:00')), true); // fechou às 02:00
-  assert.equal(antesDoLimite(bar, s, '03:00', em('2026-11-10T03:30:00')), false);
-  assert.equal(antesDoLimite(comercial, s, '00:00', em('2026-11-09T07:00:00')), false); // antes de abrir: nada fechou nas últimas 24 h
-  assert.equal(antesDoLimite(comercial, s, '00:00', em('2026-11-09T09:00:00')), false); // no horário
-  assert.equal(antesDoLimite(null, s, '00:00', em('2026-11-09T09:00:00')), false); // sem horário
 });
 
 test('ligadaDesde: início do período ligado atual', () => {

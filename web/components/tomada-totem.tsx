@@ -31,7 +31,7 @@ const Dado = ({ nome, children, className }: { nome: string; children: React.Rea
 
 /** O que a tomada faz quando a energia volta (relay_status). */
 const RETORNOS: Record<string, string> = { power_on: 'Ligar', power_off: 'Ficar desligada', last: 'Último estado' };
-const TOLERANCIAS = ['22:30', '23:00', '23:30', '00:00', '00:30', '01:00'];
+const TOLERANCIAS: Record<number, string> = { 5: '5 min', 10: '10 min', 15: '15 min', 30: '30 min', 60: '1 hora' };
 const diaHora = (s: string) => new Date(s).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 /** Tomada inteligente do totem: escolher qual é, ver o estado, ligar/desligar/reiniciar e o histórico. */
@@ -105,9 +105,9 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
     await api(`/admin/totens/${telaId}/vigiar`, { method: 'PUT', json: { vigiar } });
     setInfo((i: any) => ({ ...i, vigiar }));
   });
-  const mudarTolerancia = (apos: string | null) => tentar(async () => {
-    await api(`/admin/totens/${telaId}/vigiar`, { method: 'PUT', json: { vigiar: true, apos } });
-    setInfo((i: any) => ({ ...i, vigiar: true, vigiar_apos: apos }));
+  const mudarTolerancia = (minutos: number | null) => tentar(async () => {
+    await api(`/admin/totens/${telaId}/vigiar`, { method: 'PUT', json: { vigiar: true, minutos } });
+    setInfo((i: any) => ({ ...i, vigiar: true, vigiar_minutos: minutos }));
   });
 
   return (
@@ -186,18 +186,18 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
             <p className="m-0 mt-1 text-[13px] text-muted-foreground">
               {info.vigiar === false
                 ? 'Desmarcado: o sistema só liga e desliga na hora do horário. Se ligar fora do horário (botão, app ou queda de energia), fica ligada.'
-                : info.vigiar_apos
-                  ? `Ligou depois do fechamento (botão, app ou queda de energia): fica ligada até as ${info.vigiar_apos}, e aí o sistema desliga e avisa no Telegram. Depois disso, desliga na hora.`
+                : info.vigiar_minutos
+                  ? `Ligou fora do horário (botão, app ou queda de energia): fica ligada ${TOLERANCIAS[info.vigiar_minutos] ?? `${info.vigiar_minutos} min`}, e aí o sistema desliga e avisa no Telegram.`
                   : 'Ligou fora do horário (botão, app ou queda de energia): o sistema desliga de novo e avisa no Telegram.'}
             </p>
             {info.vigiar !== false && (
               <div className="mt-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-                <span className="text-[13px] text-muted-foreground">Se ligar depois do fechamento, desligar</span>
-                <Select aria-label="Se ligar depois do fechamento, desligar" value={info.vigiar_apos ?? ''} onChange={(e) => mudarTolerancia(e.target.value || null)} disabled={ocupado} className="sm:w-56">
-                  <option value="">Na hora</option>
+                <span className="text-[13px] text-muted-foreground">Se ligar fora do horário, desligar</span>
+                <Select aria-label="Se ligar fora do horário, desligar" value={info.vigiar_minutos ?? ''} onChange={(e) => mudarTolerancia(e.target.value ? Number(e.target.value) : null)} disabled={ocupado} className="sm:w-56">
+                  <option value="">Na mesma hora</option>
                   {/* Valor gravado fora da lista: aparece como está */}
-                  {info.vigiar_apos && !TOLERANCIAS.includes(info.vigiar_apos) && <option value={info.vigiar_apos}>Às {info.vigiar_apos}</option>}
-                  {TOLERANCIAS.map((h) => <option key={h} value={h}>{h === '00:00' ? 'À meia-noite (00:00)' : `Às ${h}`}</option>)}
+                  {info.vigiar_minutos && !TOLERANCIAS[info.vigiar_minutos] && <option value={info.vigiar_minutos}>Depois de {info.vigiar_minutos} min</option>}
+                  {Object.entries(TOLERANCIAS).map(([m, nome]) => <option key={m} value={m}>Depois de {nome}</option>)}
                 </Select>
               </div>
             )}
