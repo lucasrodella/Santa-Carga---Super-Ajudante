@@ -193,8 +193,9 @@ export function TomadaTotem({ totemId: telaId, tomadaId, aoMudar }: { totemId: s
             {info.vigiar !== false && (
               <div className="mt-2 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
                 <span className="text-[13px] text-muted-foreground">Se ligar fora do horário, desligar</span>
-                <Select aria-label="Se ligar fora do horário, desligar" value={info.vigiar_minutos ?? ''} onChange={(e) => mudarTolerancia(e.target.value ? Number(e.target.value) : null)} disabled={ocupado} className="sm:w-56">
-                  <option value="">Na mesma hora</option>
+                <Select aria-label="Se ligar fora do horário, desligar" value={String(info.vigiar_minutos ?? 0)} onChange={(e) => mudarTolerancia(Number(e.target.value) || null)} disabled={ocupado} className="sm:w-56">
+                  {/* 0 e não '': o Select (Radix) não aceita opção de valor vazio, ela vira só o texto de "nada escolhido" */}
+                  <option value="0">Na mesma hora</option>
                   {/* Valor gravado fora da lista: aparece como está */}
                   {info.vigiar_minutos && !TOLERANCIAS[info.vigiar_minutos] && <option value={info.vigiar_minutos}>Depois de {info.vigiar_minutos} min</option>}
                   {Object.entries(TOLERANCIAS).map(([m, nome]) => <option key={m} value={m}>Depois de {nome}</option>)}
