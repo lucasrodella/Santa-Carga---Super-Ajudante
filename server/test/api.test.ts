@@ -471,6 +471,21 @@ test('tomadas: temporizador de religar, timers na nuvem, reinício e retorno de 
   let info = (await req('GET', `/api/admin/totens/${id}/tomada`)).body;
   assert.deepEqual([info.retorno, info.timers_erro, typeof info.timers_em], ['power_on', null, 'string']);
 
+  // Presets de horário: o ativo vai para `horarios` (é ele que a tomada segue) e os 3 ficam guardados
+  const lerTotem = async () => (await req('GET', '/api/admin/totens')).body.find((t: any) => t.id === id);
+  assert.equal((await lerTotem()).horarios_presets, null);
+  const lista = [sempre, abreDaqui(300), null];
+  for (const ruim of [{ ativo: 3, lista }, { ativo: 1, lista: lista.slice(1) }, { ativo: 1, lista: [sempre, { dias: [] }, null] }])
+    assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: sempre, presets: ruim })).status, 400);
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: sempre, presets: { ativo: 1, lista } })).status, 200);
+  let comPresets = await lerTotem();
+  assert.deepEqual([comPresets.horarios, comPresets.horarios_presets], [lista[1], { ativo: 1, lista }]);
+  assert.equal(f.timers.length, 3); // os timers da Tuya são os do preset ativo (e o do usuário)
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: null, presets: { ativo: 2, lista } })).status, 200);
+  comPresets = await lerTotem();
+  assert.deepEqual([comPresets.horarios, comPresets.horarios_presets.ativo], [null, 2]);
+  assert.deepEqual(f.timers.map((x) => x.timer_id), ['do-app']);
+
   // Conta sem o serviço de timers: o horário salva e o painel mostra o erro
   f.timersFalham = true;
   assert.equal((await req('PUT', `/api/admin/totens/${id}/horarios`, { horarios: null })).status, 200);

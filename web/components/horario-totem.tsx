@@ -9,10 +9,12 @@ import { api, data } from '@/lib/api';
 
 /** ['08:00', '12:00'] = liga às 8h e desliga às 12h. Desliga menor ou igual ao liga = vai até o dia seguinte. */
 type Intervalo = [string, string];
+type Horarios = { dias: Intervalo[][]; feriado: Intervalo[] | null }; // dias[0] = domingo
 export type TotemComHorario = {
   id: number;
   nome: string;
-  horarios: { dias: Intervalo[][]; feriado: Intervalo[] | null } | null; // dias[0] = domingo
+  horarios: Horarios | null;
+  horarios_presets: { ativo: number; lista: (Horarios | null)[] } | null;
   cidade_ibge: number | null;
   cidade: string | null;
   uf: string | null;
@@ -69,6 +71,8 @@ function Lista({ nome, lista, aoMudar }: { nome: string; lista: Intervalo[]; aoM
 /** Janela do horário de funcionamento de um totem: a tomada inteligente do totem segue este horário. */
 export function HorarioTotem({ aberto, totem: tela, aoFechar, aoSalvar }: { aberto: boolean; totem: TotemComHorario | null; aoFechar: () => void; aoSalvar: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [ativo, setAtivo] = useState(0); // preset na tela: é o que passa a valer ao salvar
+  const [presets, setPresets] = useState<(Horarios | null)[]>([]); // os outros dois; o da tela está nos campos
   const [seguir, setSeguir] = useState(false);
   const [dias, setDias] = useState<Intervalo[][]>([]);
   const [feriado, setFeriado] = useState<Intervalo[] | null>(null); // null = feriado segue o dia normal
@@ -79,13 +83,29 @@ export function HorarioTotem({ aberto, totem: tela, aoFechar, aoSalvar }: { aber
   const [erro, setErro] = useState('');
   const [salvando, setSalvando] = useState(false);
 
+  const mostrar = (h: Horarios | null) => {
+    setSeguir(!!h);
+    setDias(h?.dias ?? Array.from({ length: 7 }, () => [PADRAO]));
+    setFeriado(h?.feriado ?? null);
+  };
+  // O preset da tela volta para a lista com o que foi mexido, para salvar os três juntos
+  const comEdicao = () => presets.map((p, i) => (i === ativo ? (seguir ? { dias, feriado } : null) : p));
+  function trocarPreset(i: number, form: HTMLFormElement | null) {
+    if (i === ativo || !form?.reportValidity()) return; // hora em branco: aponta o campo antes de ele sumir da tela
+    const lista = comEdicao();
+    setPresets(lista);
+    setAtivo(i);
+    mostrar(lista[i]);
+  }
+
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
     if (!aberto || !tela) { if (d.open) d.close(); return; }
-    setSeguir(!!tela.horarios);
-    setDias(tela.horarios?.dias ?? Array.from({ length: 7 }, () => [PADRAO]));
-    setFeriado(tela.horarios?.feriado ?? null);
+    // Nunca usou presets: os três começam iguais ao horário de hoje
+    setPresets(tela.horarios_presets?.lista ?? [tela.horarios, tela.horarios, tela.horarios]);
+    setAtivo(tela.horarios_presets?.ativo ?? 0);
+    mostrar(tela.horarios);
     setUf(tela.uf ?? '');
     setIbge(tela.cidade_ibge);
     setErro('');
@@ -124,10 +144,11 @@ export function HorarioTotem({ aberto, totem: tela, aoFechar, aoSalvar }: { aber
     if (!tela) return;
     setErro('');
     setSalvando(true);
+    const lista = comEdicao();
     try {
       await api(`/admin/totens/${tela.id}/horarios`, {
         method: 'PUT',
-        json: { horarios: seguir ? { dias, feriado } : null, cidade_ibge: ibge, cidade: opcoes.find((c) => c.id === ibge)?.nome ?? null, uf: uf || null },
+        json: { horarios: lista[ativo], presets: { ativo, lista }, cidade_ibge: ibge, cidade: opcoes.find((c) => c.id === ibge)?.nome ?? null, uf: uf || null },
       });
       aoSalvar();
     } catch (e: any) {
@@ -150,6 +171,18 @@ export function HorarioTotem({ aberto, totem: tela, aoFechar, aoSalvar }: { aber
             <h2 className="m-0 text-base font-semibold tracking-[-0.02em]">Horário de funcionamento: {tela?.nome}</h2>
             <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">A tomada inteligente do totem liga e desliga a TV e a box nestes horários. O horário também fica gravado na Tuya e na própria tomada: segue valendo com o PC desligado ou sem internet. Fora do horário, o totem aparece “Fora do horário” no painel.</p>
           </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            <div role="group" aria-label="Preset de horário" className="flex items-center gap-1.5">
+              <span className="mr-1 text-[13px] font-medium">Preset</span>
+              {presets.map((_, i) => (
+                <Button key={i} type="button" size="icon-sm" variant="outline" aria-label={`Preset ${i + 1}`} aria-pressed={i === ativo} onClick={(e) => trocarPreset(i, e.currentTarget.form)}
+                  className={i === ativo ? 'num border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-700' : 'num'}>
+                  {i + 1}
+                </Button>
+              ))}
+            </div>
+            <span className="text-[13px] text-muted-foreground">O verde é o que vale ao salvar. Os outros ficam guardados.</span>
+          </div>
           <Segmented label="Modo de funcionamento" value={seguir ? 1 : 0} onChange={(i) => setSeguir(i === 1)} items={['Sempre ligada', 'Com horário']} className="justify-self-start" />
         </div>
 
@@ -159,7 +192,7 @@ export function HorarioTotem({ aberto, totem: tela, aoFechar, aoSalvar }: { aber
             <p className="m-0 py-6 text-center text-sm text-muted-foreground">A tomada fica sempre ligada: a TV e a box não desligam.</p>
           ) : (
             <>
-              <div className="divide-y divide-border">
+              <div key={ativo} className="divide-y divide-border">
                 {DIAS.map(([d, nome]) => (
                   <Lista
                     key={d}

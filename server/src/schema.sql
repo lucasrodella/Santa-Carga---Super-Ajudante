@@ -11,6 +11,9 @@ create table if not exists totens (
   -- Horário de funcionamento. null = sempre ligado.
   -- Formato: { "dias": [[["08:00","18:00"]], ... 7 dias, 0 = domingo], "feriado": [["09:00","13:00"]] ou null }
   horarios text,
+  -- Os 3 horários guardados (ex.: normal, fim de ano): { "ativo": 0 a 2, "lista": [3 no formato acima] }. O ativo é copiado
+  -- em `horarios`, que é o que vale. null = nunca usou os presets
+  horarios_presets text,
   -- Cidade do totem (código do IBGE), para saber os feriados estaduais e municipais
   uf text default 'SP',
   cidade text default 'Presidente Prudente',

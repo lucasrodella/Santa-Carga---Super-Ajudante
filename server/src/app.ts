@@ -71,6 +71,7 @@ export async function criarApp() {
   if (!emTotens.has('vigiar')) await sql.unsafe('alter table totens add column vigiar integer not null default 1');
   if (emTotens.has('vigiar_apos')) await sql.unsafe('alter table totens drop column vigiar_apos'); // trocada por vigiar_minutos
   if (!emTotens.has('vigiar_minutos')) await sql.unsafe('alter table totens add column vigiar_minutos integer');
+  if (!emTotens.has('horarios_presets')) await sql.unsafe('alter table totens add column horarios_presets text');
 
   const app = Fastify({ logger: process.env.NODE_ENV !== 'test', logController: new LogsEmPortugues() });
   app.addHook('onClose', () => sql.end());
@@ -520,7 +521,7 @@ export async function criarApp() {
     const id = { type: 'object', properties: { id: { type: 'integer' } } };
     // Totens
     admin.get('/totens', async (req) => {
-      const totens = await sql`select t.id, t.nome, t.local, t.horarios, t.uf, t.cidade, t.cidade_ibge, t.tomada_id, t.limite_w, t.problema, t.problema_desde,
+      const totens = await sql`select t.id, t.nome, t.local, t.horarios, t.horarios_presets, t.uf, t.cidade, t.cidade_ibge, t.tomada_id, t.limite_w, t.problema, t.problema_desde,
           t.parceiro_id, a.nome as parceiro_nome
         from totens t left join anunciantes a on a.id = t.parceiro_id order by t.nome`;
       const feriados = await sql`select data, escopo from feriados where data between ${diaBR(-1)} and ${diaBR()}`;
@@ -572,18 +573,25 @@ export async function criarApp() {
           type: 'object', required: ['horarios'],
           properties: {
             horarios: esquemaHorarios,
+            // Os 3 horários guardados e qual vale. Com ele, `horarios` é ignorado: vale o ativo da lista
+            presets: {
+              type: 'object', required: ['ativo', 'lista'], additionalProperties: false,
+              properties: { ativo: { type: 'integer', minimum: 0, maximum: 2 }, lista: { type: 'array', minItems: 3, maxItems: 3, items: esquemaHorarios } },
+            },
             cidade_ibge: { type: 'integer', nullable: true }, cidade: { type: 'string', nullable: true, maxLength: 100 }, uf: { type: 'string', nullable: true, pattern: '^[A-Z]{2}$' },
           },
         },
       },
     }, async (req, reply) => {
-      const b = req.body as { horarios: Horarios | null; cidade_ibge?: number | null; cidade?: string | null; uf?: string | null };
+      const b = req.body as { horarios: Horarios | null; presets?: { ativo: number; lista: (Horarios | null)[] }; cidade_ibge?: number | null; cidade?: string | null; uf?: string | null };
+      const horarios = b.presets ? b.presets.lista[b.presets.ativo] : b.horarios;
       // tomada_alvo = null: o próximo ciclo manda o estado de novo, com o temporizador do horário novo
-      const [totem] = await sql`update totens set horarios = ${b.horarios ? sql.json(b.horarios) : null},
+      const [totem] = await sql`update totens set horarios = ${horarios ? sql.json(horarios) : null},
+        horarios_presets = coalesce(${b.presets ? sql.json(b.presets) : null}, horarios_presets),
         cidade_ibge = ${b.cidade_ibge ?? null}, cidade = ${b.cidade ?? null}, uf = ${b.uf ?? null}, tomada_alvo = null
         where id = ${(req.params as any).id} returning id, tomada_id`;
       if (!totem) return reply.code(404).send({ erro: 'Totem não encontrado' });
-      if (totem.tomada_id && tuyaConfigurada()) await atualizarTimers(totem.id, totem.tomada_id, b.horarios);
+      if (totem.tomada_id && tuyaConfigurada()) await atualizarTimers(totem.id, totem.tomada_id, horarios);
       return { ok: true };
     });
 
