@@ -134,9 +134,11 @@ export async function criarApp() {
   // vez de chamar a Tuya de novo (a conta da Tuya tem quota mensal de chamadas). Depois de um comando, a leitura é descartada.
   const LEITURA_VALE = 4 * 60_000; // monitor a cada 3 min + folga
   const leituras = new Map<string, { em: number; estado: EstadoTomada }>();
+  const sumidas = new Set<string>(); // tomadas que a Tuya não devolveu (saíram da conta)
   async function lerEstados(ids: string[]) {
     const mapa = await estadosDas(ids);
     for (const [id, estado] of mapa) leituras.set(id, { em: Date.now(), estado });
+    for (const id of ids) mapa.has(id) ? sumidas.delete(id) : sumidas.add(id);
     return mapa;
   }
   /** Estado lido nos últimos 4 min (ou `vale` ms) de cada tomada, ou null se falta alguma. */
@@ -200,11 +202,13 @@ export async function criarApp() {
       t.tomada_conferida = false;
       t.recemEnviado = true;
     }
-    // Confere o estado real. Tudo conferido: usa a leitura do monitor (a cada 3 min), o bastante para notar a tomada que caiu
+    // Confere o estado real. Tudo conferido: usa a leitura do monitor (a cada 3 min), o bastante para notar a tomada que caiu.
+    // Sem conexão também: ler a cada minuto uma tomada desligada da parede gasta o limite mensal de chamadas do plano da Tuya
     const comPedido = totens.filter((t) => t.tomada_pedido);
     if (!comPedido.length) return;
     const ids = comPedido.map((t) => t.tomada_id);
-    const estados = comPedido.every((t) => t.tomada_conferida) ? leituraRecente(ids) : await lerEstados(ids).catch(() => null);
+    const pressa = comPedido.some((t) => !t.tomada_conferida && !sumidas.has(t.tomada_id) && leituras.get(t.tomada_id)?.estado.online !== false);
+    const estados = pressa ? await lerEstados(ids).catch(() => null) : leituraRecente(ids);
     if (!estados) return; // Tuya fora do ar (ou o monitor ainda não leu): confere no próximo ciclo
     for (const t of comPedido) {
       const e = estados.get(t.tomada_id), p = t.tomada_pedido as Pedido;
@@ -259,8 +263,8 @@ export async function criarApp() {
       if (so && !so.includes(t.tomada_id)) continue;
       try {
         const [ultimo] = abrindo ? await sql`select max(em) as em from tomada_eventos where tomada_id = ${t.tomada_id}` : [];
-        // a cada 15 min: 1 h cobre ciclos atrasados. Abrindo com a tomada ainda sem nenhum evento: as últimas 24 h
-        const desde = ultimo?.em ? Math.max(Date.now() - 7 * 86400_000, new Date(ultimo.em).getTime() - 3600_000) : Date.now() - (abrindo ? 86400_000 : 3600_000);
+        // a cada 1 h: 2 h cobrem ciclos atrasados. Abrindo com a tomada ainda sem nenhum evento: as últimas 24 h
+        const desde = ultimo?.em ? Math.max(Date.now() - 7 * 86400_000, new Date(ultimo.em).getTime() - 3600_000) : Date.now() - (abrindo ? 86400_000 : 2 * 3600_000);
         const h = t.horarios as Horarios | null, fer = feriadosDoTotem(t, feriados);
         for (const ev of await eventosDa(t.tomada_id, desde))
           await sql`insert into tomada_eventos (totem_id, tomada_id, em, ligada, origem)
@@ -316,7 +320,7 @@ export async function criarApp() {
   const historicoAoAbrir = process.env.NODE_ENV === 'test' ? undefined
     : copiarHistoricoTomadas(true).catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico ao abrir falhou'));
   const cicloHorarios = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => seguirHorarios().catch((e) => app.log.error({ err: e }, 'tomadas: ciclo do horário falhou')), 60_000);
-  const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 15 * 60_000);
+  const cicloHistorico = process.env.NODE_ENV === 'test' ? undefined : setInterval(() => copiarHistoricoTomadas().catch((e) => app.log.error({ err: e }, 'tomadas: cópia do histórico falhou')), 60 * 60_000); // mudança de estado o monitor copia na hora
   app.addHook('onClose', async () => { clearInterval(cicloHorarios); clearInterval(cicloHistorico); });
 
   // ---------- Monitor (a cada 3 min): estado e consumo das tomadas, alertas no Telegram ----------
@@ -375,7 +379,7 @@ export async function criarApp() {
     if (tuyaMonitor.avisada) tuyaMonitor.avisada = !(await avisar('✅ A Tuya voltou a responder.'));
 
     // Ligada ou desligada fora do sistema (app Smart Life, automação, botão): o estado lido não bate com o último do
-    // histórico. Copia o histórico dessa tomada agora, sem esperar a cópia de 15 min; uma vez por mudança (quota da Tuya)
+    // histórico. Copia o histórico dessa tomada agora, sem esperar a cópia de 1 h; uma vez por mudança (quota da Tuya)
     const ultimosEv = await sql`select tomada_id, ligada, max(em) as em from tomada_eventos where tomada_id in ${sql(totens.map((t) => t.tomada_id))} group by tomada_id`;
     const mudaram = totens.filter((t) => {
       const e = estados.get(t.tomada_id), u = ultimosEv.find((x) => x.tomada_id === t.tomada_id);

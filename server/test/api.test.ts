@@ -238,6 +238,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   await app.seguirHorarios();
   assert.equal(comandos.length, 2);
   offline = false;
+  await app.monitorar(); // quem vê que voltou é o monitor (3 min): o ciclo não fica lendo tomada sem conexão
   await app.seguirHorarios();
   assert.deepEqual(comandos.at(-1), { switch_1: true, countdown_1: 0 }); // 24 h ligada: sem temporizador
 
@@ -308,6 +309,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   assert.equal((await aguardando()).ligar, true);
   ligadaAgora = false;
   offline = false;
+  await app.monitorar();
   await app.seguirHorarios();
   assert.deepEqual([comandos.length, ligadaAgora], [n + 2, true]);
   // Pelo painel com a tomada sem conexão: o pedido fica guardado e vai quando ela voltar
@@ -316,6 +318,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
   await app.seguirHorarios();
   assert.equal(comandos.length, n + 2);
   offline = false;
+  await app.monitorar();
   await app.seguirHorarios();
   assert.deepEqual([comandos.at(-1), ligadaAgora], [{ switch_1: false, countdown_1: 0 }, false]);
   await app.seguirHorarios();
@@ -373,7 +376,7 @@ test('tomadas: horário liga e desliga, painel, tomada offline e histórico da T
 
 /** Tuya falsa com uma tomada: comandos, timers na nuvem e relay_status. */
 async function tuyaFalsa(t: any) {
-  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', contagem: undefined as number | undefined, comandos: [] as any[], logs: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
+  const f = { ligada: false, online: true, falhar: false, potencia: 620, relay: 'power_on', contagem: undefined as number | undefined, comandos: [] as any[], lidas: 0, sumiu: false, logs: [] as any[], timers: [] as any[], timersFalham: false, proximoTimer: 1, apagados: [] as string[] };
   const tuya = createServer((rq, res) => {
     let corpo = '';
     rq.on('data', (c) => (corpo += c));
@@ -383,8 +386,8 @@ async function tuyaFalsa(t: any) {
       if (u.pathname === '/v1.0/token') return ok({ access_token: 'tk', expire_time: 7200 });
       if (u.pathname === '/v1.0/iot-01/associated-users/devices') return ok({ devices: [{ id: 'tomada2', name: 'Tomada totem', category: 'cz', online: true }] });
       if (u.pathname === '/v1.0/devices' && f.falhar) { res.statusCode = 500; return res.end('{}'); } // Tuya fora do ar
-      if (u.pathname === '/v1.0/devices')
-        return ok({ devices: [{ id: 'tomada2', online: f.online, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }, { code: 'countdown_1', value: f.contagem }] }] });
+      if (u.pathname === '/v1.0/devices' && ++f.lidas)
+        return ok({ devices: f.sumiu ? [] : [{ id: 'tomada2', online: f.online, status: [{ code: 'switch_1', value: f.ligada }, { code: 'cur_power', value: f.potencia }, { code: 'relay_status', value: f.relay }, { code: 'countdown_1', value: f.contagem }] }] });
       if (u.pathname === '/v1.0/devices/tomada2/commands') {
         const c = Object.fromEntries(JSON.parse(corpo).commands.map((x: any) => [x.code, x.value]));
         f.comandos.push(c);
@@ -429,6 +432,34 @@ const diaDaqui = (min: number) => new Date(Date.now() + min * 60_000 - 3 * 36e5)
 /** Horário de um dia só: abre daqui a `min` minutos e fica 1 h aberto. */
 const abreDaqui = (min: number) => ({ dias: Array.from({ length: 7 }, (_, i) => (i === diaDaqui(min) ? [[horaDaqui(min), horaDaqui(min + 60)]] : [])), feriado: null });
 const loops = (d: number) => '0000000'.slice(0, d) + '1' + '0000000'.slice(d + 1);
+
+test('tomadas: uma sem conexão não faz o ciclo ler a Tuya a cada minuto (limite de chamadas do plano)', async (t) => {
+  const { f } = await tuyaFalsa(t);
+  const { app, req: r } = await abrir(t);
+  const { token } = (await r('POST', '/api/login', { json: { usuario: 'admin', senha: process.env.ADMIN_PASSWORD } })).body;
+  const req = (m: string, u: string, json?: unknown) => r(m, u, { token, json });
+  const { id } = (await req('POST', '/api/admin/totens', { nome: 'Mochileiros' })).body;
+  assert.equal((await req('PUT', `/api/admin/totens/${id}/tomada`, { tomada_id: 'tomada2' })).status, 200);
+  f.online = false;
+  await app.seguirHorarios(); // manda ligar (24 h): sem conexão, fica por conferir
+  await app.monitorar();
+  const n = f.lidas;
+  await app.seguirHorarios();
+  await app.seguirHorarios();
+  assert.equal(f.lidas, n);
+  f.sumiu = true; // saiu da conta do Smart Life: a Tuya nem devolve
+  await app.monitorar();
+  const m = f.lidas;
+  await app.seguirHorarios();
+  assert.equal(f.lidas, m);
+  f.sumiu = false;
+  // Voltou: o monitor vê, e o ciclo seguinte lê de novo e manda o que faltava
+  f.online = true;
+  await app.monitorar();
+  await app.seguirHorarios();
+  assert.equal(f.ligada, true);
+  await req('DELETE', `/api/admin/totens/${id}`);
+});
 
 test('tomadas: temporizador de religar, timers na nuvem, reinício e retorno de energia', async (t) => {
   const { f, banco } = await tuyaFalsa(t);
